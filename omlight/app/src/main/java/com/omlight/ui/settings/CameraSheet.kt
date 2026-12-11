@@ -64,8 +64,8 @@ fun CameraSheet(
             Text(profile.model, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp))
             Spacer(Modifier.height(8.dp))
             if (vm.freeBytes != null || vm.slot != null) ListItem(
-                headlineContent = { Text("カードの空き") },
-                supportingContent = { Text(vm.freeBytes?.let(::formatBytes) ?: "–") },
+                headlineContent = { Text(if (vm.freeBytes != null) "カードの空き" else "カード") },
+                supportingContent = vm.freeBytes?.let { free -> { Text(formatBytes(free)) } },
                 leadingContent = { Icon(Icons.Outlined.SdCard, null) },
                 trailingContent = if (vm.slot != null) {
                     { TextButton(onClick = vm::switchSlot) { Text("スロット${vm.slot} ↔") } }

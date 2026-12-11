@@ -167,7 +167,7 @@ object CameraSession {
                 net.find(host, port) ?: throw ConnectFailure(Problem.NOT_FOUND, net.currentSsid())
             }
             val cam = try {
-                OpcCamera.connect(http)
+                OpcCamera.connect(http).also { it.liveViewPort = BuildConfig.LIVEVIEW_PORT }
             } catch (e: CancellationException) {
                 http.close()
                 throw e

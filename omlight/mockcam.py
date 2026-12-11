@@ -506,8 +506,17 @@ class H(BaseHTTPRequestHandler):
         elif p == "/get_camprop.cgi":
             com = get("com")
             if com == "desc" and get("propname") == "desclist":
-                self._xml("<desc><propname>EXP_COMP</propname><attribute>getset</attribute>"
-                           "<value>0.0</value><enum>-1.0 0.0 +1.0</enum></desc>")
+                self._xml(
+                    "<desc><propname>expcomp</propname><attribute>getset</attribute>"
+                    "<value>+0.3</value><enum>-3.0 -2.7 -2.3 -2.0 -1.7 -1.3 -1.0 -0.7 -0.3 0.0 "
+                    "+0.3 +0.7 +1.0 +1.3 +1.7 +2.0 +2.3 +2.7 +3.0</enum></desc>"
+                    "<desc><propname>isospeedvalue</propname><attribute>getset</attribute>"
+                    "<value>Auto</value><enum>Auto Low 200 250 320 400 500 640 800 1000 1250 1600 "
+                    "2000 2500 3200 4000 5000 6400</enum></desc>"
+                    "<desc><propname>wbvalue</propname><attribute>getset</attribute>"
+                    "<value>0</value><enum>0 18 16 17 20 35 64 23 256 257 258 259 512</enum></desc>"
+                    "<desc><propname>takemode</propname><attribute>get</attribute>"
+                    "<value>A</value></desc>")
             else:
                 self._xml("<value>0.0</value>")
         elif p == "/set_takemode.cgi":

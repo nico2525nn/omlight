@@ -271,16 +271,25 @@ private fun QuickProp(label: String, prop: CamProp, modifier: Modifier, onClick:
     ) {
         Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(prettyValue(prop.value), style = MaterialTheme.typography.titleSmall)
+            Text(prettyValue(prop.name, prop.value), style = MaterialTheme.typography.titleSmall)
         }
     }
 }
 
-/** Camera values are raw tokens ("+0.3", "Auto", "WB_AUTO"…); tidy the common ones. */
-private fun prettyValue(v: String): String = when (v.lowercase()) {
-    "auto", "0" -> if (v == "0") "±0" else "AUTO"
-    else -> v.removePrefix("WB_")
+/** Camera values are raw tokens ("+0.3", "Auto", WB codes…); show them readably. */
+private fun prettyValue(name: String, v: String): String = when (name) {
+    "wbvalue" -> WB_NAMES[v] ?: v
+    "expcomp" -> if (v.toDoubleOrNull() == 0.0) "±0.0" else v
+    else -> if (v.equals("auto", ignoreCase = true)) "AUTO" else v
 }
+
+/** OPC white-balance codes. */
+private val WB_NAMES = mapOf(
+    "0" to "AUTO", "18" to "晴天", "16" to "日陰", "17" to "曇天", "20" to "電球",
+    "35" to "蛍光灯", "64" to "水中", "23" to "フラッシュ",
+    "256" to "ワンタッチ1", "257" to "ワンタッチ2", "258" to "ワンタッチ3", "259" to "ワンタッチ4",
+    "512" to "カスタム",
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -292,7 +301,7 @@ private fun PropSheet(title: String, prop: CamProp, onPick: (String) -> Unit, on
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 prop.values.forEach { v ->
                     ToggleButton(checked = v == prop.value, onCheckedChange = { onPick(v) }) {
-                        Text(prettyValue(v))
+                        Text(prettyValue(prop.name, v))
                     }
                 }
             }

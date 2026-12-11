@@ -63,7 +63,8 @@ class MediaLibrary(ctx: Context) {
                 arrayOf("%$FOLDER%"),
                 null,
             )?.use { c ->
-                while (c.moveToNext()) present += c.getString(0) to c.getLong(1)
+                // "P1010001 (2).JPG" is still P1010001.JPG (uniqueName suffix).
+                while (c.moveToNext()) present += baseName(c.getString(0)) to c.getLong(1)
             }
         }
         return history.filter { (it.name to it.sizeBytes) in present }.map { it.path }.toSet()
@@ -93,6 +94,11 @@ class MediaLibrary(ctx: Context) {
 
     companion object {
         const val FOLDER = "OMLight"
+        private val DUP_SUFFIX = Regex("""^(.*) \(\d+\)(\.[^.]*)?$""")
+
+        /** Strip the " (n)" that [uniqueName] adds. */
+        fun baseName(name: String): String =
+            DUP_SUFFIX.matchEntire(name)?.let { it.groupValues[1] + it.groupValues[2] } ?: name
 
         fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").uppercase()) {
             "JPG", "JPEG" -> "image/jpeg"

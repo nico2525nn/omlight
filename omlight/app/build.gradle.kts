@@ -62,12 +62,16 @@ android {
             // Real camera: 192.168.0.10:80 (release default below).
             buildConfigField("String", "CAM_HOST", "\"10.0.2.2\"")
             buildConfigField("int", "CAM_PORT", "8080")
+            // Fixed liveview UDP port so the emulator can forward it
+            // (`adb emu redir add udp:5600:5600`). 0 = ephemeral.
+            buildConfigField("int", "LIVEVIEW_PORT", "5600")
         }
     }
     // Release talks to the real camera AP.
     buildTypes.named("release") {
         buildConfigField("String", "CAM_HOST", "\"192.168.0.10\"")
         buildConfigField("int", "CAM_PORT", "80")
+        buildConfigField("int", "LIVEVIEW_PORT", "0")
     }
 
     compileOptions {

@@ -39,6 +39,9 @@ class OpcCamera private constructor(
 
     val gate = ModeGate(::switchMode)
 
+    /** Local UDP port for liveview; 0 = ephemeral (emulators pin it to forward). */
+    @Volatile var liveViewPort: Int = 0
+
     private val _liveView = MutableStateFlow(false)
     /** True while [liveView] streams. */
     val liveViewActive: StateFlow<Boolean> = _liveView.asStateFlow()
@@ -360,7 +363,8 @@ class OpcCamera private constructor(
             val closer = coroutineContext.job.invokeOnCompletion { runCatching { sock.close() } }
             try {
                 http.link.bindDatagram(sock)
-                sock.bind(InetSocketAddress(0))
+                sock.reuseAddress = true
+                sock.bind(InetSocketAddress(liveViewPort))
                 sock.soTimeout = 1_000
                 OpcParse.checkOk(
                     "exec_takemisc",
