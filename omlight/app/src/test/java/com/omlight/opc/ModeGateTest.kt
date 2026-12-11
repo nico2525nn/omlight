@@ -47,6 +47,46 @@ class ModeGateTest {
     }
 
     @Test
+    fun cancelledSwitchForgetsTheOldMode() = runTest {
+        val switches = ArrayList<CamMode>()
+        val stall = CompletableDeferred<Unit>()
+        val gate = ModeGate { m ->
+            switches += m
+            if (m == CamMode.REC) stall.await()
+        }
+        gate.with(CamMode.PLAY) { }
+        val rec = launch { gate.with(CamMode.REC) { } }
+        yield()
+        // The camera may already be in REC: the gate must not still claim PLAY.
+        rec.cancel()
+        rec.join()
+        assertEquals(null, gate.mode.value)
+        gate.with(CamMode.PLAY) { }
+        assertEquals(listOf(CamMode.PLAY, CamMode.REC, CamMode.PLAY), switches)
+    }
+
+    @Test
+    fun interactiveModeGoesBeforeQueuedPlay() = runTest {
+        val switches = ArrayList<CamMode>()
+        val gate = ModeGate { switches += it }
+        val release = CompletableDeferred<Unit>()
+        val download = launch { gate.with(CamMode.PLAY) { release.await() } }
+        yield()
+        val order = ArrayList<String>()
+        val live = launch { gate.with(CamMode.REC) { order += "rec" } }
+        yield()
+        // A new download arriving while REC waits must not starve it.
+        val next = launch { gate.with(CamMode.PLAY) { order += "play" } }
+        yield()
+        assertTrue("queued PLAY must yield to the waiting REC", order.isEmpty())
+        release.complete(Unit)
+        download.join()
+        live.join()
+        next.join()
+        assertEquals(listOf("rec", "play"), order)
+    }
+
+    @Test
     fun failedSwitchKeepsGateUsable() = runTest {
         var fail = true
         val gate = ModeGate { if (fail) throw HttpStatusException("switch", 520) }

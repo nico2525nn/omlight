@@ -184,8 +184,7 @@ private fun Grid(vm: GalleryViewModel, transfer: TransferState, selection: Selec
         val gapPx = with(density) { gap.toPx() }
         val widthPx = with(density) { (maxWidth - 8.dp).toPx() }
         val targetPx = with(density) { GalleryViewModel.ROW_HEIGHTS_DP[vm.zoom].dp.toPx() }
-        val thumbCount = vm.thumbs.size
-        val rows = remember(vm.sections, widthPx, targetPx, thumbCount) {
+        val rows = remember(vm.sections, widthPx, targetPx, vm.aspectVersion) {
             vm.sections.map { s ->
                 s to Justify.pack(s.items.map { Justify.Cell(it.path, vm.aspect(it.path)) }, widthPx, targetPx, gapPx)
             }

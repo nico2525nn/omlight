@@ -10,6 +10,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Response
@@ -30,7 +31,7 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
     class Progress(val bytes: Long, val total: Long)
 
     /** Throws [IOException] (link) or [OpcException] (camera) on failure. */
-    suspend fun download(cam: OpcCamera, item: DlItem, onProgress: (Progress) -> Unit) =
+    suspend fun download(cam: OpcCamera, item: DlItem, onSaved: () -> Unit, onProgress: (Progress) -> Unit) =
         withContext(Dispatchers.IO) {
             val tmp = stagingFile(item)
             if (item.sizeBytes > 0 && tmp.length() > item.sizeBytes) tmp.delete()
@@ -41,8 +42,13 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
                 tmp.delete()
                 throw OpcException("${item.name}: not a valid ${item.name.substringAfterLast('.')} file")
             }
-            media.publish(tmp, item)
-            tmp.delete()
+            // Publishing and bookkeeping must not be split by a cancel:
+            // otherwise the next run would save the same file twice.
+            withContext(NonCancellable) {
+                media.publish(tmp, item)
+                onSaved()
+                tmp.delete()
+            }
         }
 
     private suspend fun fetch(cam: OpcCamera, item: DlItem, tmp: File, onProgress: (Progress) -> Unit) {

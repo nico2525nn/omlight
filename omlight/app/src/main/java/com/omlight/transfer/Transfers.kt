@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the transfer queue is doing. */
 enum class TransferPhase {
@@ -59,6 +60,10 @@ object Transfers {
     private lateinit var store: TransferStore
     private lateinit var media: MediaLibrary
     private lateinit var downloader: Downloader
+
+    /** Bumped by [discard] so a worker still finishing can't touch the new state. */
+    @Volatile
+    private var generation = 0
 
     private val _state = MutableStateFlow(TransferState())
     val state: StateFlow<TransferState> = _state.asStateFlow()
@@ -124,8 +129,18 @@ object Transfers {
         DownloadService.stop(ctx)
     }
 
+    /** Before a user disconnect / power-off: park instead of reconnecting. */
+    fun parkIfPending(ctx: Context) {
+        if (_state.value.pending > 0) park(ctx)
+    }
+
+    /** Work the worker should keep draining (vs. stop the service). */
+    val hasRunnableWork: Boolean
+        get() = _state.value.let { it.pending > 0 && it.phase != TransferPhase.PARKED }
+
     /** Forget queued and failed work. */
     fun discard(ctx: Context) {
+        generation++
         DownloadService.stop(ctx)
         _state.value = TransferState(done = _state.value.done)
         store.saveQueue(emptyList())
@@ -141,12 +156,21 @@ object Transfers {
 
     /** Drain the queue. Returns when empty, parked, or cancelled. */
     suspend fun run(): Unit = withContext(Dispatchers.IO) {
+        val gen = generation
         while (true) {
-            // Pause gate: hold here until unpaused or parked.
-            val s = _state.first { it.phase != TransferPhase.PAUSED }
+            // Pause gate: hold here until unpaused or parked. A long pause
+            // parks, so the foreground service doesn't idle for hours.
+            val s = withTimeoutOrNull(MAX_PAUSE_MS) { _state.first { it.phase != TransferPhase.PAUSED } }
+            if (s == null) {
+                _state.update { it.copy(phase = TransferPhase.PARKED, parkReason = ParkReason.USER) }
+                return@withContext
+            }
             if (s.phase == TransferPhase.PARKED) return@withContext
             val item = takeNext() ?: break
-            when (val outcome = attempt(item)) {
+            val outcome = attempt(item)
+            // Discarded meanwhile: the queue was reset, don't write into it.
+            if (gen != generation) return@withContext
+            when (outcome) {
                 Outcome.Done -> finish(item, ok = true)
                 Outcome.Failed -> finish(item, ok = false)
                 Outcome.Requeue -> requeueActive()
@@ -173,7 +197,9 @@ object Transfers {
         while (true) {
             val cam = CameraSession.camera ?: run {
                 setPhase(TransferPhase.WAITING)
-                CameraSession.await()
+                // Never connect on our own: an idle session means the user
+                // disconnected (or nothing is reachable) -> park.
+                CameraSession.await(connectIfIdle = false)
             } ?: return Outcome.Park
             // A camera in REC/SHUTTER (shooting) holds the mode: say so.
             if (cam.gate.mode.value.let { it != null && it != CamMode.PLAY }) setPhase(TransferPhase.WAITING)
@@ -185,7 +211,7 @@ object Transfers {
                     }
                     var lastBytes = 0L
                     var lastAt = System.currentTimeMillis()
-                    downloader.download(cam, item) { p ->
+                    downloader.download(cam, item, onSaved = { store.markDone(item) }) { p ->
                         val now = System.currentTimeMillis()
                         val dt = now - lastAt
                         val bps = if (dt >= 500 && p.bytes >= lastBytes) (p.bytes - lastBytes) * 1000 / dt else -1
@@ -244,7 +270,6 @@ object Transfers {
     }
 
     private fun finish(item: DlItem, ok: Boolean) {
-        if (ok) store.markDone(item)
         _state.update { it.copy(active = null, speedBps = 0, done = it.done + if (ok) 1 else 0) }
         journal()
     }
@@ -280,4 +305,5 @@ object Transfers {
     }
 
     private const val MAX_LINK_RETRIES = 3
+    private const val MAX_PAUSE_MS = 10 * 60_000L
 }

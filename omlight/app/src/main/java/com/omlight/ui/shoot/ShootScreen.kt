@@ -49,6 +49,7 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.omlight.opc.CamProp
 import com.omlight.opc.CameraProfile
 import com.omlight.opc.OpcCamera
+import com.omlight.transfer.TransferPhase
+import com.omlight.transfer.Transfers
 import com.omlight.ui.common.rememberJpeg
 
 /** Quick properties shown under the liveview. */
@@ -174,7 +177,22 @@ private fun Liveview(vm: ShootViewModel) {
         } else if (vm.liveFailed) {
             Text("ライブビューを受信できません\nタップで再試行", color = Color.White, textAlign = TextAlign.Center)
         } else {
-            LoadingIndicator(color = Color.White)
+            // The camera serves one mode at a time: a file being saved
+            // finishes before the liveview (REC) can start.
+            val transfer by Transfers.state.collectAsState()
+            val saving = transfer.active != null && transfer.phase == TransferPhase.RUNNING
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LoadingIndicator(color = Color.White)
+                if (saving) {
+                    Text(
+                        "保存中のファイルが終わるまで待っています",
+                        color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp, start = 24.dp, end = 24.dp),
+                    )
+                }
+            }
         }
         vm.afPoint?.let { (fx, fy) -> AfMark(fx, fy, maxWidth, maxHeight) }
         if (vm.recording) {

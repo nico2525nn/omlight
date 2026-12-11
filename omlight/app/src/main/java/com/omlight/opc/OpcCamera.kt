@@ -39,6 +39,9 @@ class OpcCamera private constructor(
 
     val gate = ModeGate(::switchMode)
 
+    /** The body rejected the one-shot shutter pair once; use two-stage from now on. */
+    @Volatile private var oneShotRefused = false
+
     /** Local UDP port for liveview; 0 = ephemeral (emulators pin it to forward). */
     @Volatile var liveViewPort: Int = 0
 
@@ -251,14 +254,18 @@ class OpcCamera private constructor(
     private suspend fun shutterRelease() = gate.with(CamMode.SHUTTER) {
         suspend fun press(com: String) =
             OpcParse.checkOk("exec_shutter", http.command("exec_shutter.cgi", "com" to com))
-        if (profile.oneShotShutter) {
+        if (profile.oneShotShutter && !oneShotRefused) {
             try {
                 press("1st2ndpush")
                 delay(300)
-            } finally {
+                withContext(NonCancellable) { runCatching { press("2nd1strelease") } }
+                return@with
+            } catch (e: OpcException) {
+                if (e is TakeFailedException) throw e
+                // Refused: fall back to the two-stage press for this session.
+                oneShotRefused = true
                 withContext(NonCancellable) { runCatching { press("2nd1strelease") } }
             }
-            return@with
         }
         val focused = runCatching { press("1stpush") }.isSuccess
         delay(if (focused) 1_000 else 300)

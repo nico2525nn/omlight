@@ -23,25 +23,42 @@ class TransferStore(ctx: Context) {
 
     private data class Done(val item: DlItem, val savedAt: Long)
 
+    // Parsed once; isDone() is called per item while filtering big selections
+    // (on the main thread), so it must be a set lookup, not a JSON parse.
+    private var doneList: List<Done>? = null
+    private var doneSet: Set<DlItem> = emptySet()
+
+    private fun done(): List<Done> = doneList ?: loadDone().also(::cache)
+
+    private fun cache(list: List<Done>) {
+        doneList = list
+        doneSet = list.mapTo(HashSet()) { it.item }
+    }
+
     @Synchronized
-    fun isDone(item: DlItem): Boolean =
-        item.sizeBytes > 0 && loadDone().any { it.item == item }
+    fun isDone(item: DlItem): Boolean {
+        if (item.sizeBytes <= 0) return false
+        done()
+        return item in doneSet
+    }
 
     @Synchronized
     fun markDone(item: DlItem) {
         val now = System.currentTimeMillis()
         val cutoff = now - KEEP_DAYS * 24L * 3600 * 1000
-        val list = loadDone()
+        val list = done()
             .filter { it.item.path != item.path && it.savedAt >= cutoff }
             .takeLast(MAX_HISTORY - 1) + Done(item, now)
+        cache(list)
         saveDone(list)
     }
 
     @Synchronized
-    fun history(): List<DlItem> = loadDone().map { it.item }
+    fun history(): List<DlItem> = done().map { it.item }
 
     @Synchronized
     fun clearHistory() {
+        cache(emptyList())
         prefs.edit().remove(KEY_DONE).apply()
     }
 

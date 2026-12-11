@@ -25,6 +25,7 @@ class OpcCameraTest {
     private val log: MutableList<String> = Collections.synchronizedList(ArrayList())
     private var connectMode = "private"
     private var screennail404 = false
+    private var oneShotRefused = false
 
     private val commandList: String by lazy {
         javaClass.classLoader!!.getResourceAsStream("em5_commandlist.xml")!!.bufferedReader().readText()
@@ -80,7 +81,12 @@ class OpcCameraTest {
             "get_screennail.cgi" ->
                 if (screennail404) MockResponse().setResponseCode(404) else MockResponse().setBody(Buffer().write(byteArrayOf(9)))
             "get_resizeimg.cgi" -> MockResponse().setBody(Buffer().write(byteArrayOf(8)))
-            "exec_shutter.cgi" -> MockResponse()
+            "exec_shutter.cgi" ->
+                if (oneShotRefused && url.queryParameter("com")!!.startsWith("1st2nd").or(url.queryParameter("com")!!.startsWith("2nd1st"))) {
+                    MockResponse().setResponseCode(520)
+                } else {
+                    MockResponse()
+                }
             "exec_takemotion.cgi" -> xml("<response><take>ok</take></response>")
             "exec_takemisc.cgi" -> MockResponse()
             "DCIM/100OLYMP/P1.JPG" -> {
@@ -170,6 +176,38 @@ class OpcCameraTest {
         // Next PLAY user switches back.
         cam.library()
         assertTrue(log.contains("switch_cammode.cgi?mode=play"))
+    }
+
+    @Test
+    fun refusedOneShotFallsBackToFourStepsAndRemembers() = runBlocking {
+        oneShotRefused = true
+        val cam = connect()
+        log.clear()
+        cam.takePicture()
+        assertEquals(
+            listOf(
+                "switch_cammode.cgi?mode=shutter",
+                "exec_shutter.cgi?com=1st2ndpush",
+                // Best-effort release so a half-accepted press never sticks.
+                "exec_shutter.cgi?com=2nd1strelease",
+                "exec_shutter.cgi?com=1stpush",
+                "exec_shutter.cgi?com=2ndpush",
+                "exec_shutter.cgi?com=2ndrelease",
+                "exec_shutter.cgi?com=1strelease",
+            ),
+            log.toList(),
+        )
+        log.clear()
+        cam.takePicture()
+        assertEquals(
+            listOf(
+                "exec_shutter.cgi?com=1stpush",
+                "exec_shutter.cgi?com=2ndpush",
+                "exec_shutter.cgi?com=2ndrelease",
+                "exec_shutter.cgi?com=1strelease",
+            ),
+            log.toList(),
+        )
     }
 
     @Test

@@ -156,7 +156,12 @@ class CameraNetwork(context: Context) : Closeable {
         watcher = cb
         runCatching {
             cm.registerNetworkCallback(
-                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+                // Camera APs have no internet: without removing the default
+                // INTERNET requirement an app-joined AP is never watched.
+                NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
                 cb,
             )
         }

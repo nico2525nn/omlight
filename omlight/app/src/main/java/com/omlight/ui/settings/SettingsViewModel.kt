@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.omlight.session.CameraSession
 import com.omlight.transfer.Transfers
 import com.omlight.ui.common.Messages
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Camera sheet: card status, slot, power. Loaded when the sheet opens. */
@@ -35,6 +36,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
                 cam.setPlaySlot(next)
                 slot = next
                 CameraSession.notifyLibraryChanged()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Messages.show("スロットを切り替えられませんでした")
             }
@@ -43,6 +46,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun powerOff() {
         val cam = CameraSession.camera ?: return
+        Transfers.parkIfPending(getApplication())
         viewModelScope.launch {
             cam.powerOff()
             CameraSession.disconnect()

@@ -20,6 +20,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class ShootViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -50,10 +52,13 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
     var profile by mutableStateOf<CameraProfile?>(null)
         private set
 
-    private var visible = false
+    /** Shoot tab on screen (independent of whether the camera is known yet). */
+    private var tabVisible = false
+    private val visible: Boolean get() = tabVisible && profile?.remote == true
     private var liveJob: Job? = null
     private var intervalJob: Job? = null
     private var camera: OpcCamera? = null
+    private val zoomLock = Mutex()
 
     init {
         viewModelScope.launch {
@@ -66,14 +71,17 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
                 props = emptyList()
                 afPoint = null
                 recording = false
-                if (cam != null && visible) startLive()
+                if (cam != null && visible) {
+                    startLive()
+                    loadProps()
+                }
             }
         }
     }
 
     /** Liveview runs exactly while the shoot tab is on screen. */
     fun setVisible(v: Boolean) {
-        visible = v && profile?.remote == true
+        tabVisible = v
         if (visible) {
             startLive()
             if (props.isEmpty()) loadProps()
@@ -206,9 +214,11 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
 
     fun zoom(dir: OpcCamera.ZoomDir, start: Boolean) {
         val cam = camera ?: return
+        // Main.immediate + a FIFO mutex: start/stop reach the camera in
+        // press order, so a quick tap can never leave the lens moving.
         viewModelScope.launch {
             try {
-                cam.zoom(dir, start)
+                zoomLock.withLock { cam.zoom(dir, start) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -223,6 +233,8 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cam.selfTimer(!selfTimer)
                 selfTimer = !selfTimer
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Messages.show("セルフタイマーを切り替えられませんでした")
             }
@@ -274,6 +286,8 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cam.setProp(name, value)
                 props = props.map { if (it.name == name) it.copy(value = value) else it }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Messages.show("設定を変更できませんでした")
                 CameraSession.report(cam, e)

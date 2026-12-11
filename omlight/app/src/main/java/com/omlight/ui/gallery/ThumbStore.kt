@@ -14,8 +14,8 @@ import java.security.MessageDigest
  * JPEG bytes alone can't carry it, and re-reading EXIF per bind is
  * wasteful. Missing sidecar = upright (legacy entries). Movie headers
  * (`X-Movie-Size`/`X-Movie-Sec`) ride in a second sidecar (`<hash>.mov`,
- * "WxH|sec"): without it a cached thumb would lose the original
- * resolution after process death.
+ * "WxH|sec|4g"): without it a cached thumb would lose the original
+ * resolution (and the over-4GB flag) after process death.
  *
  * Bounded: 2000 files / 64MB, LRU by last-modified. Eviction runs on write
  * (amortized cheap: only scans when over budget).
@@ -33,8 +33,8 @@ class ThumbStore(ctx: Context) {
                     .takeIf { it.exists() }
                     ?.readText()?.trim()?.toIntOrNull()
                     ?.takeIf { it == 90 || it == 180 || it == 270 } ?: 0
-                val (ms, msec) = movFor(path, size)
-                Thumb(f.readBytes(), deg, ms, msec)
+                val (ms, msec, big) = movFor(path, size)
+                Thumb(f.readBytes(), deg, ms, msec, big)
             } else null
         } catch (_: Exception) {
             null
@@ -49,8 +49,8 @@ class ThumbStore(ctx: Context) {
             if (thumb.degrees != 0) sc.writeText(thumb.degrees.toString())
             else sc.delete()
             val mc = movFileFor(path, size)
-            if (thumb.movieSize != null || thumb.movieSec != null) {
-                mc.writeText("${thumb.movieSize.orEmpty()}|${thumb.movieSec ?: ""}")
+            if (thumb.movieSize != null || thumb.movieSec != null || thumb.exceeds4GB) {
+                mc.writeText("${thumb.movieSize.orEmpty()}|${thumb.movieSec ?: ""}|${if (thumb.exceeds4GB) "1" else ""}")
             } else {
                 mc.delete()
             }
@@ -58,17 +58,15 @@ class ThumbStore(ctx: Context) {
         } catch (_: Exception) { /* cache is best-effort */ }
     }
 
-    private fun movFor(path: String, size: Long): Pair<String?, Int?> {
+    private fun movFor(path: String, size: Long): Triple<String?, Int?, Boolean> {
         return try {
             val raw = movFileFor(path, size).takeIf { it.exists() }?.readText()?.trim()
-                ?: return null to null
-            val (ms, sec) = raw.split("|", limit = 2).let {
-                (it.getOrNull(0).orEmpty() to it.getOrNull(1).orEmpty())
-            }
-            val sizeOk = ms.takeIf { it.matches(Regex("""\d+x\d+""")) }
-            sizeOk to sec.toIntOrNull()
+                ?: return Triple(null, null, false)
+            val parts = raw.split("|")
+            val sizeOk = parts.getOrNull(0)?.takeIf { it.matches(Regex("""\d+x\d+""")) }
+            Triple(sizeOk, parts.getOrNull(1)?.toIntOrNull(), parts.getOrNull(2) == "1")
         } catch (_: Exception) {
-            null to null
+            Triple(null, null, false)
         }
     }
 

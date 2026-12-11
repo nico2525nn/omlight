@@ -20,6 +20,7 @@ import com.omlight.R
 import com.omlight.session.CameraSession
 import com.omlight.ui.common.formatSpeed
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -52,6 +53,13 @@ class DownloadService : LifecycleService() {
         acquireLocks()
         CameraSession.retain(OWNER)
         lifecycleScope.launch {
+            // The wake lock has a safety timeout; renew it for long queues.
+            while (true) {
+                delay(WAKE_RENEW_MS)
+                runCatching { wakeLock?.acquire(WAKE_TIMEOUT_MS) }
+            }
+        }
+        lifecycleScope.launch {
             Transfers.state
                 .map { it.phase to (it.done to (it.pending to (it.activeBytes / (256 * 1024)))) }
                 .distinctUntilChanged()
@@ -70,7 +78,10 @@ class DownloadService : LifecycleService() {
         if (worker?.isActive != true && intent?.action != ACTION_STOP) {
             worker = lifecycleScope.launch {
                 try {
-                    Transfers.run()
+                    // run() returns on the main thread; anything enqueued
+                    // while it was finishing is picked up here instead of
+                    // being lost to a racing stopSelf().
+                    do Transfers.run() while (Transfers.hasRunnableWork)
                 } finally {
                     stopSelf()
                 }
@@ -79,9 +90,17 @@ class DownloadService : LifecycleService() {
         return START_NOT_STICKY
     }
 
+    /** Android 15+ dataSync time limit: park cleanly instead of crashing. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Transfers.park(this)
+    }
+
     override fun onDestroy() {
+        // Only an interrupted worker leaves state to fix up; a finished one
+        // already set the final phase.
+        val interrupted = worker?.isActive == true
         worker?.cancel()
-        Transfers.onWorkerStopped()
+        if (interrupted) Transfers.onWorkerStopped()
         releaseLocks()
         CameraSession.release(OWNER)
         super.onDestroy()
@@ -144,7 +163,7 @@ class DownloadService : LifecycleService() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "omlight:transfer")
                 .apply {
                     setReferenceCounted(false)
-                    acquire(60 * 60 * 1000L)
+                    acquire(WAKE_TIMEOUT_MS)
                 }
         }
         runCatching {
@@ -169,6 +188,8 @@ class DownloadService : LifecycleService() {
         private const val CHANNEL = "dl"
         private const val NOTIF_ID = 1
         private const val OWNER = "transfer"
+        private const val WAKE_TIMEOUT_MS = 60 * 60_000L
+        private const val WAKE_RENEW_MS = 50 * 60_000L
         private const val ACTION_PAUSE = "com.omlight.transfer.PAUSE"
         private const val ACTION_RESUME = "com.omlight.transfer.RESUME"
         private const val ACTION_PARK = "com.omlight.transfer.PARK"

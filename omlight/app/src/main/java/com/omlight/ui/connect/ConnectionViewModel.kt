@@ -7,6 +7,7 @@ import com.omlight.session.ApCredentials
 import com.omlight.session.CameraSession
 import com.omlight.session.Problem
 import com.omlight.session.SessionState
+import com.omlight.transfer.Transfers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -30,6 +31,8 @@ class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
+        // Park first so the transfer worker doesn't reconnect behind the user's back.
+        Transfers.parkIfPending(getApplication())
         viewModelScope.launch { CameraSession.disconnect() }
     }
 

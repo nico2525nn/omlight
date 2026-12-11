@@ -74,6 +74,8 @@ object CameraSession {
     private var network: CameraNetwork? = null
     private var creds: ApCredentials? = null
     private var keepAliveJob: Job? = null
+    private var recoverJob: Job? = null
+    private var pendingRelease: Job? = null
     private val owners = HashSet<String>()
 
     fun init(context: Context) {
@@ -126,8 +128,15 @@ object CameraSession {
         scope.launch {
             if (camera !== cam) return@launch
             if (cam.http.probe(timeoutMs = 1_500, attempts = 2)) return@launch
-            recover(cam)
+            startRecover(cam)
         }
+    }
+
+    /** One recovery at a time; cancellable by [disconnect]. */
+    @Synchronized
+    private fun startRecover(lost: OpcCamera) {
+        if (recoverJob?.isActive == true) return
+        recoverJob = scope.launch { recover(lost) }
     }
 
     fun notifyLibraryChanged() {
@@ -135,20 +144,36 @@ object CameraSession {
     }
 
     /** Keep the session while any owner holds it. */
-    fun retain(owner: String) = synchronized(owners) { owners += owner }
+    fun retain(owner: String) = synchronized(owners) {
+        owners += owner
+        pendingRelease?.cancel()
+        pendingRelease = null
+    }
 
-    /** Disconnects when the last owner leaves. */
-    fun release(owner: String) {
-        val last = synchronized(owners) { owners.remove(owner) && owners.isEmpty() }
-        if (last) scope.launch { disconnect() }
+    /**
+     * Disconnects when the last owner leaves, after a short grace period so
+     * a hand-over (UI closing while the transfer service starts) never
+     * drops the link in between.
+     */
+    fun release(owner: String) = synchronized(owners) {
+        if (owners.remove(owner) && owners.isEmpty()) {
+            pendingRelease?.cancel()
+            pendingRelease = scope.launch {
+                delay(RELEASE_GRACE_MS)
+                if (synchronized(owners) { owners.isEmpty() }) disconnect()
+            }
+        }
     }
 
     /** Drop the camera now (user pressed disconnect, or nobody needs it). */
-    suspend fun disconnect() = connectLock.withLock {
-        val cam = camera
-        teardown(cam, graceful = true)
-        creds = null
-        _state.value = SessionState.Idle
+    suspend fun disconnect() {
+        // A reconnect in progress must not outlive the user's "disconnect".
+        recoverJob?.cancel()
+        connectLock.withLock {
+            teardown(camera, graceful = true)
+            creds = null
+            _state.value = SessionState.Idle
+        }
     }
 
     // -- internals --------------------------------------------------------------
@@ -179,7 +204,7 @@ object CameraSession {
             network = net
             (http.link as? NetworkLink)?.let { link ->
                 net.watch(link.network) {
-                    (state.value as? SessionState.Ready)?.camera?.let { lost -> scope.launch { recover(lost) } }
+                    (state.value as? SessionState.Ready)?.camera?.let(::startRecover)
                 }
             }
             cam
@@ -236,5 +261,6 @@ object CameraSession {
     }
 
     private val RECOVERY_BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000, 8_000)
+    private const val RELEASE_GRACE_MS = 3_000L
     private const val KEEP_ALIVE_MS = 300_000L
 }

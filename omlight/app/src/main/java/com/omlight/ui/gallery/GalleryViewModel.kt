@@ -69,7 +69,15 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     val thumbs = mutableStateMapOf<String, Thumb>()
-    private val aspects = mutableStateMapOf<String, Float>()
+    private val aspects = HashMap<String, Float>()
+
+    /**
+     * Bumped (coalesced) when a thumbnail reveals a non-default aspect, so
+     * the grid re-packs a few times per burst instead of per thumbnail.
+     */
+    var aspectVersion by mutableIntStateOf(0)
+        private set
+    private var aspectBump: Job? = null
 
     /** Fullscreen viewer position (index into [entries]), null when closed. */
     var viewerIndex by mutableStateOf<Int?>(null)
@@ -95,8 +103,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     canDelete = cam.profile.canErase
                     canClearReservations = cam.profile.canClearReservations
                     if (first) clear()
+                    // A refresh still running against the old camera would
+                    // swallow this one (and then fail): restart it.
+                    refreshJob?.cancel()
                     refresh()
                 } else if (s is SessionState.Idle) {
+                    refreshJob?.cancel()
                     camera = null
                     clear()
                 }
@@ -115,7 +127,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         sections = emptyList()
         loaded = false
         thumbs.clear()
-        aspects.clear()
+        synchronized(aspects) { aspects.clear() }
         viewerIndex = null
         synchronized(previews) { previews.clear() }
     }
@@ -129,13 +141,17 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             refreshing = true
             try {
                 val list = cam.library()
+                // Keep the viewer on the same file when indices shift
+                // (delete, new shots); close it if the file is gone.
+                val open = viewerIndex?.let { entries.getOrNull(it)?.path }
                 entries = list
+                if (open != null) viewerIndex = list.indexOfFirst { it.path == open }.takeIf { it >= 0 }
                 sections = list.groupBy { startOfDay(it.takenAtMillis) }
                     .map { (day, items) -> DaySection(day, items) }
                     .sortedWith(compareByDescending<DaySection> { it.dayStart > 0 }.thenByDescending { it.dayStart })
                 val keep = list.mapTo(HashSet()) { it.path }
                 thumbs.keys.retainAll(keep)
-                aspects.keys.retainAll(keep)
+                synchronized(aspects) { aspects.keys.retainAll(keep) }
                 loaded = true
                 reconcileSaved()
             } catch (e: CancellationException) {
@@ -155,7 +171,22 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     // -- thumbnails ------------------------------------------------------------------
 
-    fun aspect(path: String): Float = aspects[path] ?: (4f / 3f)
+    fun aspect(path: String): Float = synchronized(aspects) { aspects[path] } ?: DEFAULT_ASPECT
+
+    private fun learnAspect(path: String, a: Float) {
+        val changed = synchronized(aspects) {
+            val before = aspects.put(path, a) ?: DEFAULT_ASPECT
+            kotlin.math.abs(before - a) > 0.01f
+        }
+        if (!changed) return
+        viewModelScope.launch {
+            if (aspectBump?.isActive == true) return@launch
+            aspectBump = launch {
+                kotlinx.coroutines.delay(150)
+                aspectVersion++
+            }
+        }
+    }
 
     /** Memory -> disk -> camera, deduplicated, at most 3 camera requests at once. */
     fun needThumb(e: CamEntry) {
@@ -167,7 +198,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     ?: cam?.let { c -> thumbPermits.withPermit { c.thumbnail(e.path) } }
                         ?.also { thumbStore.put(e.path, e.sizeBytes, it) }
                     ?: return@launch
-                aspects[e.path] = aspectOf(t)
+                learnAspect(e.path, aspectOf(t))
                 thumbs[e.path] = t
             } catch (ex: CancellationException) {
                 throw ex
@@ -200,6 +231,16 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openViewer(path: String) {
         viewerIndex = entries.indexOfFirst { it.path == path }.takeIf { it >= 0 }
+    }
+
+    /** Open the newest file, after a refresh so a just-taken shot is included. */
+    fun openNewest() {
+        viewModelScope.launch {
+            refreshJob?.join()
+            refresh()
+            refreshJob?.join()
+            entries.firstOrNull()?.let { openViewer(it.path) }
+        }
     }
 
     fun closeViewer() {
@@ -256,6 +297,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 refresh()
             } catch (e: UnsupportedException) {
                 Messages.show("このカメラは削除に対応していません")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 CameraSession.report(cam, e)
                 Messages.show("削除できませんでした")
@@ -269,6 +312,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cam.clearReservations()
                 refresh()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Messages.show("解除できませんでした")
             }
@@ -279,6 +324,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         /** Target row heights (dp) per zoom level. */
         val ROW_HEIGHTS_DP = floatArrayOf(96f, 132f, 180f, 260f)
         private const val ZOOM_DEFAULT = 2
+        private const val DEFAULT_ASPECT = 4f / 3f
         private const val KEY_ZOOM = "grid_zoom"
     }
 }

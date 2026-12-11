@@ -128,7 +128,10 @@ fun AppRoot() {
                     Text(profile?.model ?: (state as? SessionState.Connecting)?.model.orEmpty())
                 }
                 val actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-                    if (profile != null) {
+                    if (reconnecting) {
+                        // Let the user give up instead of waiting out the backoff.
+                        TextButton(onClick = conn::disconnect) { Text("切断") }
+                    } else if (profile != null) {
                         IconButton(onClick = { cameraSheet = true }) { Icon(Icons.Outlined.CameraAlt, "カメラ") }
                     }
                 }
@@ -166,7 +169,7 @@ fun AppRoot() {
                 0 -> PhotosScreen(gallery, transfer, selection, hideFab = transfer.showsPill())
                 else -> ShootScreen(shoot, onOpenLast = {
                     tab = 0
-                    gallery.entries.firstOrNull()?.let { gallery.openViewer(it.path) }
+                    gallery.openNewest()
                 })
             }
             if (reconnecting) {

@@ -58,6 +58,12 @@ class OpcHttp(
         .retryOnConnectionFailure(true)
         .build()
 
+    /**
+     * Same pool, but never silently re-sent: a stale keep-alive dropping a
+     * `starttake` must not fire the shutter twice.
+     */
+    private val commandClient: OkHttpClient = client.newBuilder().retryOnConnectionFailure(false).build()
+
     fun url(cgi: String, params: List<Pair<String, String>> = emptyList()): HttpUrl {
         val b = HttpUrl.Builder().scheme("http").host(host).port(port)
             .addPathSegments(cgi.trimStart('/'))
@@ -78,13 +84,14 @@ class OpcHttp(
         params: List<Pair<String, String>> = emptyList(),
         range: LongRange? = null,
         openEndedFrom: Long = -1,
+        once: Boolean = false,
     ): Response {
         val b = request(url(cgi, params))
         when {
             range != null -> b.header("Range", "bytes=${range.first}-${range.last}")
             openEndedFrom > 0 -> b.header("Range", "bytes=$openEndedFrom-")
         }
-        val r = client.newCall(b.get().build()).await()
+        val r = (if (once) commandClient else client).newCall(b.get().build()).await()
         if (!r.isSuccessful) throw statusError(cgi, r)
         return r
     }
@@ -103,7 +110,7 @@ class OpcHttp(
 
     /** Commands with side effects: no busy retry (the caller decides). */
     suspend fun command(cgi: String, vararg params: Pair<String, String>): String =
-        open(cgi, params.toList()).use { it.bodyString() }
+        open(cgi, params.toList(), once = true).use { it.bodyString() }
 
     /** POST with a text body (set_camprop and friends). */
     suspend fun post(
@@ -115,7 +122,7 @@ class OpcHttp(
         val req = request(url(cgi, params.toList()))
             .post(body.toRequestBody(contentType.toMediaType()))
             .build()
-        val r = client.newCall(req).await()
+        val r = commandClient.newCall(req).await()
         if (!r.isSuccessful) throw statusError(cgi, r)
         return r.use { it.bodyString() }
     }
