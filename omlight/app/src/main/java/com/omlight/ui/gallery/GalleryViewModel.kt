@@ -61,8 +61,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var canDelete by mutableStateOf(false)
         private set
-    var canProtect by mutableStateOf(false)
-        private set
     var canClearReservations by mutableStateOf(false)
         private set
 
@@ -95,7 +93,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     camera = cam
                     oneTime = cam.profile.isOneTime
                     canDelete = cam.profile.canErase
-                    canProtect = cam.profile.canProtect
                     canClearReservations = cam.profile.canClearReservations
                     if (first) clear()
                     refresh()
@@ -239,7 +236,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun download(paths: Collection<String>) {
         val set = paths.toHashSet()
-        val items = entries.filter { it.path in set }.map { DlItem(it.path, it.sizeBytes, it.takenAtMillis) }
+        // The camera can't send movies over 4 GB (X-Exceed-4GB); the stock app skips them too.
+        val (tooBig, ok) = entries.filter { it.path in set }.partition { thumbs[it.path]?.exceeds4GB == true }
+        if (tooBig.isNotEmpty()) Messages.show("4GBを超える動画${tooBig.size}件はWi-Fiで転送できません")
+        val items = ok.map { DlItem(it.path, it.sizeBytes, it.takenAtMillis) }
         if (items.isNotEmpty()) Transfers.enqueue(getApplication(), items)
     }
 
@@ -259,19 +259,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 CameraSession.report(cam, e)
                 Messages.show("削除できませんでした")
-            }
-        }
-    }
-
-    fun protect(entry: CamEntry, on: Boolean) {
-        val cam = camera ?: return
-        viewModelScope.launch {
-            try {
-                cam.protect(entry.path, on)
-                Messages.show(if (on) "保護しました" else "保護を解除しました")
-            } catch (e: Exception) {
-                CameraSession.report(cam, e)
-                Messages.show("保護を変更できませんでした")
             }
         }
     }

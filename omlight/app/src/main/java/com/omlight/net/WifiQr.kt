@@ -1,21 +1,70 @@
 package com.omlight.net
 
 /**
- * Wi-Fi QR payload parsing.
+ * Wi-Fi QR payloads.
  *
- * Olympus/OM bodies show a standard `WIFI:T:WPA;S:<ssid>;P:<pass>;;` QR
- * (same encoding phone cameras already understand). We don't bundle a
- * scanner — the user scans with the system camera once, then either
- * joins the AP in system settings (usual flow) or pastes the payload
- * here for in-app join. Keeps the APK lean (no CameraX/MLKit).
+ * Cameras show their own format (stock OI.Share v1.5 decodes it):
+ * - `OIS1,<ssid>,<pass>`
+ * - `OIS2,<n>,<ssid>,<pass>[,<bleName>,<blePass>]`
+ * - `OIS3,<n>,<security>,<ssid>,<pass>[,<bleName>,<blePass>]`
+ *   (security 2 = WPA3-SAE capable)
+ * where every field is obfuscated with a fixed self-inverse character
+ * table ([decode]). Plain `WIFI:` payloads are accepted too.
  */
 object WifiQr {
 
-    data class Cred(val ssid: String, val pass: String, val hidden: Boolean = false)
+    data class Cred(
+        val ssid: String,
+        val pass: String,
+        val hidden: Boolean = false,
+        /** QR security type; 2 = WPA3-SAE. */
+        val security: Int = 1,
+        val bleName: String? = null,
+        val blePass: String? = null,
+    ) {
+        val wpa3: Boolean get() = security == 2
+    }
 
-    /** Parse `WIFI:...` payloads. Returns null when not recognized. */
+    /** Camera (`OIS*`) or standard (`WIFI:`) payload; null when neither. */
     fun parse(raw: String): Cred? {
         val t = raw.trim()
+        if (t.startsWith("OIS")) return parseOis(t)
+        return parseWifi(t)
+    }
+
+    private fun parseOis(t: String): Cred? {
+        val f = t.split(',').map(::decode)
+        val ble = { i: Int -> f.getOrNull(i)?.takeIf { it.isNotEmpty() } }
+        val c = when (t.substringBefore(',')) {
+            "OIS1" -> if (f.size >= 3) Cred(f[1], f[2]) else null
+            "OIS2" -> if (f.size >= 4) Cred(f[2], f[3], bleName = ble(4), blePass = ble(5)) else null
+            "OIS3" -> if (f.size >= 5) {
+                Cred(f[3], f[4], security = f[2].toIntOrNull() ?: 1, bleName = ble(5), blePass = ble(6))
+            } else null
+            else -> null
+        }
+        return c?.takeIf { it.ssid.isNotEmpty() }
+    }
+
+    /**
+     * The camera's character table: self-inverse, so the same map encodes
+     * and decodes. Characters outside it are dropped (stock behaviour).
+     */
+    fun decode(s: String): String = buildString { s.forEach { c -> TABLE[c]?.let(::append) } }
+
+    private val TABLE: Map<Char, Char> = buildMap {
+        fun pair(a: Char, b: Char) {
+            put(a, b)
+            put(b, a)
+        }
+        for (c in 'A'..'K') pair(c, (151 - c.code).toChar()) // A<->V ... K<->L
+        for (c in 'a'..'m') pair(c, (219 - c.code).toChar()) // a<->z ... m<->n
+        pair('W', '9'); pair('X', '8'); pair('Y', '7'); pair('Z', '6')
+        pair('0', '/'); pair('1', '-'); pair('2', '+'); pair('3', '*'); pair('4', '%'); pair('5', '$')
+        put(',', ','); put(' ', ' ')
+    }
+
+    private fun parseWifi(t: String): Cred? {
         if (!t.startsWith("WIFI:")) return null
         // Unescape \; \" \, \: per the WIFI: scheme.
         fun unesc(s: String): String {

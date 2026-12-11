@@ -61,6 +61,19 @@ transfer/   保存キュー (ジャーナル付き)、Range 再開、検証、Me
 ui/         Compose (Material 3 Expressive)
 ```
 
+## 純正との整合
+
+純正 OI.Share v1.5 (APK 静的解析、[`research/apk_protocol_gap_report_JA.md`](research/apk_protocol_gap_report_JA.md)) に合わせている:
+
+- 接続順は `get_caminfo` (応答確認・3 回再試行) → `get_connectmode` → `get_commandlist` → `switch_cammode?mode=play` → `set_utctimediff`。ワンタイム接続では最後の 2 つを送らない
+- UA は `OI.Share v2` 固定。命令は `switch_cammode` / `starttake` / `ctrlzoom` 系のみ (純正に無い AIR 系の命令は使わない)
+- 撮影可否は `get_connectmode` / `switch_cammode` / `exec_takemotion` / `exec_takemisc` / `get_camprop` が全て一覧にあるかで判定
+- `playmodeonly_private` では `set_timeout` を約 300 秒ごとに送る
+- カメラの QR (`OIS1/2/3`) と WPA3 に対応
+- 版数 2.20 の機種だけ DIR などを URL エンコードする
+
+実機未確認: シャッターの 1st2ndpush 方式、TCP 65000 のイベント、BLE (未実装)。
+
 ## 入れない CGI
 
 以下は危険・無意味のため使わない:

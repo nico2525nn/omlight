@@ -23,7 +23,7 @@ class OpcCameraTest {
 
     private val server = MockWebServer()
     private val log: MutableList<String> = Collections.synchronizedList(ArrayList())
-    private var acceptSpecUaOnly = false
+    private var connectMode = "private"
     private var screennail404 = false
 
     private val commandList: String by lazy {
@@ -46,6 +46,13 @@ class OpcCameraTest {
     @After
     fun tearDown() = server.shutdown()
 
+    private fun MockWebServer.takeRequestsUntil(pred: (RecordedRequest) -> Boolean): RecordedRequest {
+        while (true) {
+            val r = takeRequest()
+            if (pred(r)) return r
+        }
+    }
+
     private fun xml(body: String) = MockResponse().setHeader("Content-Type", "text/xml").setBody(body)
 
     private fun answer(r: RecordedRequest): MockResponse {
@@ -53,15 +60,16 @@ class OpcCameraTest {
         val cgi = url.encodedPath.trimStart('/')
         val q = (0 until url.querySize).joinToString("&") { "${url.queryParameterName(it)}=${url.queryParameterValue(it)}" }
         log += if (q.isEmpty()) cgi else "$cgi?$q"
-        val ua = r.getHeader("User-Agent")
-        if (acceptSpecUaOnly && ua != Opc.UA_SPEC) return MockResponse().setResponseCode(403)
+        if (r.getHeader("User-Agent") != Opc.USER_AGENT) return MockResponse().setResponseCode(403)
         return when (cgi) {
-            "get_connectmode.cgi" -> xml("<?xml version=\"1.0\"?>\n<connectmode>private</connectmode>")
+            "get_connectmode.cgi" -> xml("<?xml version=\"1.0\"?>\n<connectmode>$connectMode</connectmode>")
             "get_commandlist.cgi" -> xml(commandList)
             "get_caminfo.cgi" -> xml("<caminfo><model>E-M5MarkII</model></caminfo>")
             "switch_cammode.cgi", "set_utctimediff.cgi" -> MockResponse()
             "get_imglist.cgi" -> when (url.queryParameter("DIR")) {
-                "/DCIM" -> MockResponse().setBody("VER_100\r\n/DCIM,100OLYMP,0,16,18324,25692\r\n")
+                "/DCIM" -> MockResponse().setBody(
+                    "VER_100\r\n/DCIM,100OLYMP,0,16,18324,25692\r\n/DCIM,100__TSB,0,16,18324,25692\r\n",
+                )
                 "/DCIM/100OLYMP" -> MockResponse().setBody(
                     "VER_100\r\n/DCIM/100OLYMP,P1.JPG,5000,32,18324,25692\r\n" +
                         "/DCIM/100OLYMP,P2.ORF,9,32,18325,25692\r\n",
@@ -95,24 +103,32 @@ class OpcCameraTest {
     }
 
     @Test
-    fun handshakeBuildsProfileAndEntersPlay() {
+    fun handshakeFollowsStockOrder() {
         val cam = connect()
         assertEquals("E-M5MarkII", cam.profile.model)
         assertEquals(ConnectMode.PRIVATE, cam.profile.connectMode)
-        assertEquals(Opc.UA_OISHARE, cam.http.userAgent)
         assertEquals(CamMode.PLAY, cam.gate.mode.value)
         assertEquals(
-            listOf("get_connectmode.cgi", "get_commandlist.cgi", "get_caminfo.cgi", "switch_cammode.cgi?mode=play"),
+            listOf("get_caminfo.cgi", "get_connectmode.cgi", "get_commandlist.cgi", "switch_cammode.cgi?mode=play"),
             log.take(4),
         )
         assertTrue(log.any { it.startsWith("set_utctimediff.cgi") })
     }
 
     @Test
-    fun fallsBackToSpecUserAgent() {
-        acceptSpecUaOnly = true
+    fun oneTimeSkipsModeSwitchAndClock() = runBlocking {
+        connectMode = "onetime"
         val cam = connect()
-        assertEquals(Opc.UA_SPEC, cam.http.userAgent)
+        assertTrue(cam.profile.isOneTime)
+        cam.library()
+        assertTrue(log.none { it.startsWith("switch_cammode") || it.startsWith("set_utctimediff") })
+    }
+
+    @Test
+    fun queryValuesAreSentVerbatim() = runBlocking {
+        connect().thumbnail("/DCIM/100OLYMP/P1.JPG")
+        val raw = server.takeRequestsUntil { it.path!!.startsWith("/get_thumbnail") }
+        assertEquals("/get_thumbnail.cgi?DIR=/DCIM/100OLYMP/P1.JPG", raw.path)
     }
 
     @Test
@@ -120,6 +136,7 @@ class OpcCameraTest {
         val cam = connect()
         val list = cam.library()
         assertEquals(listOf("/DCIM/100OLYMP/P2.ORF", "/DCIM/100OLYMP/P1.JPG"), list.map { it.path })
+        assertTrue("100__TSB is not a DCF folder", log.none { it.contains("__TSB") })
         assertTrue(list[0].isRaw)
     }
 
@@ -131,9 +148,10 @@ class OpcCameraTest {
     }
 
     @Test
-    fun previewFallsBackToResize() = runBlocking {
-        screennail404 = true
+    fun previewUsesResizeAtAdvertisedSize() = runBlocking {
         assertArrayEquals(byteArrayOf(8), connect().preview("/DCIM/100OLYMP/P1.JPG"))
+        assertTrue(log.contains("get_resizeimg.cgi?DIR=/DCIM/100OLYMP/P1.JPG&size=1920"))
+        assertArrayEquals(byteArrayOf(9), connect().preview("/DCIM/100OLYMP/P2.ORF"))
     }
 
     @Test
@@ -144,10 +162,8 @@ class OpcCameraTest {
         assertEquals(
             listOf(
                 "switch_cammode.cgi?mode=shutter",
-                "exec_shutter.cgi?com=1stpush",
-                "exec_shutter.cgi?com=2ndpush",
-                "exec_shutter.cgi?com=2ndrelease",
-                "exec_shutter.cgi?com=1strelease",
+                "exec_shutter.cgi?com=1st2ndpush",
+                "exec_shutter.cgi?com=2nd1strelease",
             ),
             log.toList(),
         )

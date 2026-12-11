@@ -70,6 +70,16 @@ class ModeGate(private val switcher: suspend (CamMode) -> Unit) {
         }
     }
 
+    /** Record the mode the body is already in, without sending a switch. */
+    suspend fun assume(m: CamMode) {
+        lock.withLock {
+            if (holders == 0) {
+                current = m
+                _mode.value = m
+            }
+        }
+    }
+
     /**
      * Forget the believed mode (a raw command moved the body). The next
      * acquirer switches explicitly. No-op while held.

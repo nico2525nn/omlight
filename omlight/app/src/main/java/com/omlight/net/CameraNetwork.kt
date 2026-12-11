@@ -105,11 +105,17 @@ class CameraNetwork(context: Context) : Closeable {
      * system Wi-Fi settings untouched). The request stays registered
      * until [close]: releasing it drops the AP.
      */
-    suspend fun join(ssid: String, passphrase: String, host: String, port: Int): OpcHttp? {
+    suspend fun join(ssid: String, passphrase: String, wpa3: Boolean, host: String, port: Int): OpcHttp? {
         if (Build.VERSION.SDK_INT < 29) return null
         val done = CompletableDeferred<Network?>()
+        // WPA3-SAE only when the QR says so AND the phone can (stock rule).
+        val sae = wpa3 && ctx.getSystemService(WifiManager::class.java)?.isWpa3SaeSupported == true
         val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
-            if (passphrase.isNotEmpty()) setWpa2Passphrase(passphrase)
+            when {
+                passphrase.isEmpty() -> Unit
+                sae -> setWpa3Passphrase(passphrase)
+                else -> setWpa2Passphrase(passphrase)
+            }
         }.build()
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -128,7 +134,7 @@ class CameraNetwork(context: Context) : Closeable {
         request?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         request = cb
         cm.requestNetwork(req, cb)
-        val net = withTimeoutOrNull(60_000) { done.await() } ?: return null
+        val net = withTimeoutOrNull(30_000) { done.await() } ?: return null
         val http = OpcHttp(host, port, NetworkLink(net))
         if (http.probe(attempts = 5)) return http
         http.close()

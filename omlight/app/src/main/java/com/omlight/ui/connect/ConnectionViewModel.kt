@@ -25,8 +25,8 @@ class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { CameraSession.connect() }
     }
 
-    fun join(ssid: String, passphrase: String) {
-        viewModelScope.launch { CameraSession.connect(ApCredentials(ssid.trim(), passphrase)) }
+    fun join(ssid: String, passphrase: String, wpa3: Boolean = false) {
+        viewModelScope.launch { CameraSession.connect(ApCredentials(ssid.trim(), passphrase, wpa3)) }
     }
 
     fun disconnect() {

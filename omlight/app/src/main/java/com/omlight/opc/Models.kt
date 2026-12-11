@@ -12,15 +12,10 @@ object Opc {
     const val PORT = 80
 
     /**
-     * Shipping bodies (E-M5 II verified) only answer the OI.Share UA and
-     * silently drop everything else, including the spec's own UA. The
-     * spec UA is kept as the fallback for AIR-era bodies.
+     * The stock app sends this UA on every camera request and nothing else.
+     * Shipping bodies (E-M5 II verified) silently drop unknown UAs.
      */
-    const val UA_OISHARE = "OI.Share v2"
-    const val UA_SPEC = "OlympusCameraKit"
-
-    /** Port the camera opens for push events (spec example; any free port works). */
-    const val EVENT_PORT = 65000
+    const val USER_AGENT = "OI.Share v2"
 }
 
 /** Camera operation mode. Wire names differ per dialect, see [CameraProfile]. */
@@ -29,25 +24,28 @@ enum class CamMode(val wire: String) {
     REC("rec"),
     /** Remote-release mode (exec_shutter); no liveview. */
     SHUTTER("shutter"),
-    /** AIR dialect only: delete/protect live here. */
-    MAINTENANCE("playmaintenance"),
 }
 
-/** `get_connectmode.cgi` answer. */
+/**
+ * `get_connectmode.cgi` answer. The stock app knows exactly these three
+ * values; anything else is treated like [PRIVATE].
+ */
 enum class ConnectMode {
     /** Full access (OI.Share "private" pairing). */
     PRIVATE,
-    /** One-Time: only share-reserved images are visible. */
+    /** Private, but the body only offers playback (keep-alive needed). */
+    PLAY_ONLY_PRIVATE,
+    /** One-Time: only share-reserved images; no mode switch, no clock sync. */
     ONETIME,
-    /** AIR A01 / spec bodies. */
-    OPC,
     UNKNOWN;
+
+    val isPrivate: Boolean get() = this == PRIVATE || this == PLAY_ONLY_PRIVATE
 
     companion object {
         fun of(wire: String): ConnectMode = when (wire.trim().lowercase()) {
             "private" -> PRIVATE
-            "onetime", "one-time" -> ONETIME
-            "opc" -> OPC
+            "playmodeonly_private" -> PLAY_ONLY_PRIVATE
+            "onetime" -> ONETIME
             else -> UNKNOWN
         }
     }
@@ -84,6 +82,8 @@ class Thumb(
     val degrees: Int,
     val movieSize: String? = null,
     val movieSec: Int? = null,
+    /** `X-Exceed-4GB: 1`: the camera cannot transfer this movie. */
+    val exceeds4GB: Boolean = false,
 ) {
     companion object {
         fun degreesFor(header: String?): Int = when (header?.trim()) {
@@ -95,11 +95,18 @@ class Thumb(
     }
 }
 
-/** `get_caminfo.cgi`. */
+/** `get_caminfo.cgi`: model plus capability flags. */
 data class CameraInfo(
     val model: String = "",
     val raw: Map<String, String> = emptyMap(),
-)
+) {
+    private fun available(tag: String) = raw[tag]?.equals("available", ignoreCase = true)
+
+    /** `GetRawImageSupport`; null when the body doesn't say. */
+    val rawPreview: Boolean? get() = available("GetRawImageSupport")
+    val compact: Boolean get() = raw["type"].equals("compact", ignoreCase = true)
+    val dualSlot: Boolean get() = available("DoubleslotSupport") == true
+}
 
 /** One camera property from `get_camprop.cgi?com=desc&propname=desclist`. */
 data class CamProp(

@@ -7,7 +7,6 @@ import com.omlight.net.CameraNetwork
 import com.omlight.net.NetworkLink
 import com.omlight.opc.OpcCamera
 import com.omlight.opc.Opc
-import com.omlight.opc.PushEvent
 import com.omlight.opc.isLinkFailure
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -31,7 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Credentials for the in-app AP join. */
-data class ApCredentials(val ssid: String, val passphrase: String)
+data class ApCredentials(val ssid: String, val passphrase: String, val wpa3: Boolean = false)
 
 sealed interface SessionState {
     data object Idle : SessionState
@@ -68,17 +67,13 @@ object CameraSession {
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<PushEvent>(extraBufferCapacity = 64)
-    /** Push events of the current camera (bodies that support them). */
-    val events: SharedFlow<PushEvent> = _events.asSharedFlow()
-
     private val _libraryChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Fires when the card contents changed (shot taken, movie stopped). */
     val libraryChanged: SharedFlow<Unit> = _libraryChanged.asSharedFlow()
 
     private var network: CameraNetwork? = null
     private var creds: ApCredentials? = null
-    private var eventsJob: Job? = null
+    private var keepAliveJob: Job? = null
     private val owners = HashSet<String>()
 
     fun init(context: Context) {
@@ -166,7 +161,7 @@ object CameraSession {
             val port = BuildConfig.CAM_PORT
             val http = if (ap != null) {
                 if (!net.hasJoinPermission()) throw ConnectFailure(Problem.JOIN_DECLINED)
-                net.join(ap.ssid, ap.passphrase, host, port) ?: throw ConnectFailure(Problem.JOIN_DECLINED)
+                net.join(ap.ssid, ap.passphrase, ap.wpa3, host, port) ?: throw ConnectFailure(Problem.JOIN_DECLINED)
             } else {
                 if (host == Opc.HOST && !net.wifiUp()) throw ConnectFailure(Problem.WIFI_OFF)
                 net.find(host, port) ?: throw ConnectFailure(Problem.NOT_FOUND, net.currentSsid())
@@ -197,19 +192,14 @@ object CameraSession {
     private fun install(cam: OpcCamera, ap: ApCredentials?) {
         creds = ap
         _state.value = SessionState.Ready(cam)
-        eventsJob?.cancel()
-        eventsJob = scope.launch {
-            try {
-                cam.events().collect { ev ->
-                    _events.emit(ev)
-                    if (ev.id == PushEvent.CAPTURE_DONE || ev.id == PushEvent.MOVIE_STOPPED) {
-                        notifyLibraryChanged()
-                    }
+        keepAliveJob?.cancel()
+        if (cam.profile.keepAlive) {
+            // Stock: set_timeout every ~300 s on play-only private links.
+            keepAliveJob = scope.launch {
+                while (true) {
+                    delay(KEEP_ALIVE_MS)
+                    cam.keepAlive()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Events are optional; the app works without them.
             }
         }
     }
@@ -233,8 +223,8 @@ object CameraSession {
     }
 
     private suspend fun teardown(cam: OpcCamera?, graceful: Boolean) {
-        eventsJob?.cancel()
-        eventsJob = null
+        keepAliveJob?.cancel()
+        keepAliveJob = null
         withContext(NonCancellable) {
             if (cam != null) {
                 if (graceful) cam.idle()
@@ -246,4 +236,5 @@ object CameraSession {
     }
 
     private val RECOVERY_BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000, 8_000)
+    private const val KEEP_ALIVE_MS = 300_000L
 }

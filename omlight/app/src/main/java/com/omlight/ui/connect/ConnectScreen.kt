@@ -66,7 +66,7 @@ import com.omlight.session.SessionState
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ConnectScreen(state: SessionState, onConnect: () -> Unit, onJoin: (String, String) -> Unit) {
+fun ConnectScreen(state: SessionState, onConnect: () -> Unit, onJoin: (String, String, Boolean) -> Unit) {
     var showJoin by rememberSaveable { mutableStateOf(false) }
     val connecting = state is SessionState.Connecting
     val failed = state as? SessionState.Failed
@@ -139,9 +139,9 @@ fun ConnectScreen(state: SessionState, onConnect: () -> Unit, onJoin: (String, S
     if (showJoin) {
         JoinSheet(
             onDismiss = { showJoin = false },
-            onJoin = { ssid, pass ->
+            onJoin = { ssid, pass, wpa3 ->
                 showJoin = false
-                onJoin(ssid, pass)
+                onJoin(ssid, pass, wpa3)
             },
         )
     }
@@ -150,23 +150,24 @@ fun ConnectScreen(state: SessionState, onConnect: () -> Unit, onJoin: (String, S
 /** QR first (the camera shows one), typed credentials as the fallback. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String) -> Unit) {
+private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String, Boolean) -> Unit) {
     val ctx = LocalContext.current
     var ssid by rememberSaveable { mutableStateOf("") }
     var pass by rememberSaveable { mutableStateOf("") }
+    var wpa3 by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val joinPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         val p = pending
         pending = null
-        if (ok && p != null) onJoin(p.first, p.second)
+        if (ok && p != null) onJoin(p.first, p.second, wpa3)
         else if (!ok) error = "Wi-Fiの権限が必要です"
     }
 
     fun join(s: String, p: String) {
         if (ContextCompat.checkSelfPermission(ctx, CameraNetwork.joinPermission()) == PackageManager.PERMISSION_GRANTED) {
-            onJoin(s, p)
+            onJoin(s, p, wpa3)
         } else {
             pending = s to p
             joinPerm.launch(CameraNetwork.joinPermission())
@@ -185,6 +186,7 @@ private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String) -> Unit) {
                     } else {
                         ssid = cred.ssid
                         pass = cred.pass
+                        wpa3 = cred.wpa3
                         join(cred.ssid, cred.pass)
                     }
                 }
@@ -223,7 +225,7 @@ private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String) -> Unit) {
                 Text("QRコードを読み取る")
             }
             OutlinedTextField(
-                ssid, { ssid = it; error = null },
+                ssid, { ssid = it; error = null; wpa3 = false },
                 label = { Text("SSID") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),

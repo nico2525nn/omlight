@@ -3,7 +3,7 @@ package com.omlight.opc
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetSocketAddress
-import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
@@ -37,9 +37,12 @@ class OpcHttp(
     readTimeoutMs: Long = 15_000,
 ) : Closeable {
 
-    /** Negotiated by [handshake]; never changes afterwards. */
-    @Volatile var userAgent: String = Opc.UA_OISHARE
-        private set
+    /**
+     * Version 2.20 bodies want DIR/utctime URL-encoded; every other body
+     * gets query values verbatim (stock behaviour). Set after the command
+     * list is known.
+     */
+    @Volatile var encodeQuery: Boolean = false
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .socketFactory(link.socketFactory)
@@ -58,36 +61,16 @@ class OpcHttp(
     fun url(cgi: String, params: List<Pair<String, String>> = emptyList()): HttpUrl {
         val b = HttpUrl.Builder().scheme("http").host(host).port(port)
             .addPathSegments(cgi.trimStart('/'))
-        for ((k, v) in params) b.addQueryParameter(k, v)
+        for ((k, v) in params) {
+            val value = if (encodeQuery) URLEncoder.encode(v, "UTF-8") else v
+            b.addEncodedQueryParameter(k, value)
+        }
         return b.build()
     }
 
     private fun request(url: HttpUrl) = Request.Builder()
         .url(url)
-        .header("User-Agent", userAgent)
-
-    /**
-     * First contact. Shipping bodies drop unknown UAs silently (timeout)
-     * or answer 4xx; flip to the spec UA once and pin whichever answers.
-     * Returns the `get_connectmode.cgi` body.
-     */
-    suspend fun handshake(): String {
-        val first = userAgent
-        return try {
-            text("get_connectmode.cgi")
-        } catch (e: IOException) {
-            val retry = e is SocketTimeoutException ||
-                (e is HttpStatusException && e.code in 400..404)
-            if (!retry) throw e
-            userAgent = if (first == Opc.UA_OISHARE) Opc.UA_SPEC else Opc.UA_OISHARE
-            try {
-                text("get_connectmode.cgi")
-            } catch (e2: IOException) {
-                userAgent = first
-                throw e2
-            }
-        }
-    }
+        .header("User-Agent", Opc.USER_AGENT)
 
     /** Open response; caller must close. Throws on non-2xx. */
     suspend fun open(
@@ -102,10 +85,7 @@ class OpcHttp(
             openEndedFrom > 0 -> b.header("Range", "bytes=$openEndedFrom-")
         }
         val r = client.newCall(b.get().build()).await()
-        if (!r.isSuccessful) {
-            r.close()
-            throw HttpStatusException(cgi, r.code)
-        }
+        if (!r.isSuccessful) throw statusError(cgi, r)
         return r
     }
 
@@ -135,19 +115,18 @@ class OpcHttp(
         val req = request(url(cgi, params.toList()))
             .post(body.toRequestBody(contentType.toMediaType()))
             .build()
-        client.newCall(req).await().use { r ->
-            if (!r.isSuccessful) throw HttpStatusException(cgi, r.code)
-            return r.bodyString()
-        }
+        val r = client.newCall(req).await()
+        if (!r.isSuccessful) throw statusError(cgi, r)
+        return r.use { it.bodyString() }
     }
 
     /**
      * Fire a request whose success kills the link (power off, reboot).
      * Transport errors are the expected outcome and are swallowed.
      */
-    suspend fun fireAndForget(cgi: String) {
+    suspend fun fireAndForget(cgi: String, vararg params: Pair<String, String>) {
         try {
-            open(cgi).close()
+            open(cgi, params.toList()).close()
         } catch (_: IOException) {
         }
     }
@@ -170,6 +149,12 @@ class OpcHttp(
             }
             false
         }
+
+    /** Non-2xx: keep the `<errorcode>` the body may carry (stock reads it too). */
+    private suspend fun statusError(cgi: String, r: Response): HttpStatusException = r.use {
+        val body = withContext(Dispatchers.IO) { runCatching { it.peekBody(4096).string() }.getOrDefault("") }
+        HttpStatusException(cgi, it.code, OpcParse.xmlFlat(body)["errorcode"])
+    }
 
     private suspend fun <T> busyRetry(block: suspend () -> T): T {
         var attempt = 0

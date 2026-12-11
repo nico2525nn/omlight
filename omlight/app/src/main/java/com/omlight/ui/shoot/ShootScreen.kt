@@ -122,7 +122,7 @@ fun ShootScreen(vm: ShootViewModel, onOpenLast: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (profile != null && profile.zoom != CameraProfile.Zoom.NONE) {
+            if (profile?.zoom == true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ZoomButton("W", OpcCamera.ZoomDir.WIDE, vm)
                     ZoomButton("T", OpcCamera.ZoomDir.TELE, vm)

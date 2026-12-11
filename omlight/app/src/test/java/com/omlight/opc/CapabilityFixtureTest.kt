@@ -67,58 +67,70 @@ class CapabilityFixtureTest {
     fun em5_profile() {
         val doc = OpcParse.capabilities(load("em5_commandlist.xml"))
         val p = CameraProfile.resolve(ConnectMode.PRIVATE, CameraInfo("E-M5MarkII"), doc)
-        assertEquals("switch_cammode", p.modeCgi)
-        assertEquals("starttake", p.takeCom)
-        assertEquals(CameraProfile.Zoom.CTRLZOOM, p.zoom)
+        assertEquals("4.00", p.version)
+        assertTrue(p.remote)
+        assertTrue(p.zoom)
         assertTrue(p.shutterMode)
+        assertTrue(p.oneShotShutter)
         assertEquals("0640x0480", p.liveviewSize)
         assertEquals("0320x0240", p.liveviewSizes.first())
-        assertFalse(p.pushEvents)
+        assertEquals("1920", p.previewSize)
         assertFalse(p.canErase)
-        assertFalse(p.adminInMaintenance)
-        assertTrue(p.canProps)
-        assertFalse(p.isOneTime)
+        assertFalse(p.keepAlive)
+        assertFalse(p.encodeQuery)
+        assertTrue(p.canPowerOff)
     }
 
     @Test
     fun em10_profile() {
         val doc = OpcParse.capabilities(load("em10_commandlist.xml"))
         val p = CameraProfile.resolve(ConnectMode.PRIVATE, CameraInfo("E-M10"), doc)
-        assertEquals("switch_cammode", p.modeCgi)
-        assertEquals("starttake", p.takeCom)
-        assertTrue(p.shutterMode)
+        assertEquals("2.20", p.version)
+        assertTrue(p.remote)
+        assertTrue(p.encodeQuery)
+        assertTrue(p.canZoomToEnd)
         assertEquals("0640x0480", p.liveviewSize)
     }
 
     @Test
-    fun air_profile_from_spec_spellings() {
-        val xml = "<oishare><cgi name=\"switch_cameramode\"><http_method type=\"get\">" +
-            "<cmd1 name=\"mode\"><param1 name=\"rec\"/><param1 name=\"play\"/>" +
-            "<param1 name=\"playmaintenance\"/></cmd1></http_method></cgi>" +
-            "<cgi name=\"exec_takemotion\"><http_method type=\"get\"><cmd1 name=\"com\">" +
-            "<param1 name=\"newstarttake\"/></cmd1></http_method></cgi>" +
-            "<cgi name=\"exec_takemisc\"><http_method type=\"get\"><cmd1 name=\"com\">" +
-            "<param1 name=\"newctrlzoom\"/></cmd1></http_method></cgi>" +
-            "<cgi name=\"exec_erase\"><http_method type=\"get\"><cmd1 name=\"DIR\"/></http_method></cgi>" +
-            "</oishare>"
-        val p = CameraProfile.resolve(ConnectMode.OPC, CameraInfo("AIR-A01"), OpcParse.capabilities(xml))
-        assertEquals("switch_cameramode", p.modeCgi)
-        assertEquals("newstarttake", p.takeCom)
-        assertEquals("newstartmovietake", p.movieStartCom)
-        assertEquals(CameraProfile.Zoom.NEWCTRLZOOM, p.zoom)
-        assertFalse(p.shutterMode)
-        assertTrue(p.canErase)
-        assertTrue(p.adminInMaintenance)
+    fun missingRequiredCommandMeansNoRemote() {
+        val xml = "<oishare><version>4.00</version><cgi name=\"get_connectmode\"><http_method type=\"get\"/></cgi>" +
+            "<cgi name=\"get_imglist\"><http_method type=\"get\"/></cgi></oishare>"
+        val p = CameraProfile.resolve(ConnectMode.PRIVATE, CameraInfo(), OpcParse.capabilities(xml))
+        assertFalse(p.remote)
+        assertFalse(p.canProps)
+        assertEquals(CameraProfile.AfLock.NONE, p.afLock)
     }
 
     @Test
-    fun unknown_body_is_permissive() {
-        val p = CameraProfile.resolve(ConnectMode.PRIVATE, CameraInfo(), Capabilities())
-        assertEquals(null, p.modeCgi)
-        assertEquals("starttake", p.takeCom)
-        assertEquals(CameraProfile.Zoom.CTRLZOOM, p.zoom)
-        assertTrue(p.canProps)
-        assertEquals("0640x0480", p.liveviewSize)
-        assertEquals("OPC camera", p.model)
+    fun playOnlyPrivateKeepsAliveAndPowersOffWithBle() {
+        val xml = "<oishare><cgi name=\"set_timeout\"><http_method type=\"get\"/></cgi>" +
+            "<cgi name=\"exec_pwoff\"><http_method type=\"get\"><cmd1 name=\"mode\">" +
+            "<param1 name=\"withble\"/></cmd1></http_method></cgi></oishare>"
+        val caps = OpcParse.capabilities(xml)
+        val p = CameraProfile.resolve(ConnectMode.PLAY_ONLY_PRIVATE, CameraInfo(), caps)
+        assertTrue(p.keepAlive)
+        assertTrue(p.powerOffWithBle)
+        val q = CameraProfile.resolve(ConnectMode.PRIVATE, CameraInfo(), caps)
+        assertFalse(q.keepAlive)
+        assertFalse(q.powerOffWithBle)
+    }
+
+    @Test
+    fun rawPreviewFollowsCaminfoFlag() {
+        val doc = OpcParse.capabilities(load("em5_commandlist.xml"))
+        val off = CameraInfo("x", mapOf("GetRawImageSupport" to "notavailable"))
+        assertFalse(CameraProfile.resolve(ConnectMode.PRIVATE, off, doc).rawPreview)
+        val on = CameraInfo("x", mapOf("GetRawImageSupport" to "available"))
+        assertTrue(CameraProfile.resolve(ConnectMode.PRIVATE, on, doc).rawPreview)
+    }
+
+    @Test
+    fun dcfFolders() {
+        assertTrue(OpcCamera.isDcfFolder("100OLYMP"))
+        assertTrue(OpcCamera.isDcfFolder("101_PANA"))
+        assertFalse(OpcCamera.isDcfFolder("100__TSB"))
+        assertFalse(OpcCamera.isDcfFolder("099OLYMP"))
+        assertFalse(OpcCamera.isDcfFolder("MISC"))
     }
 }

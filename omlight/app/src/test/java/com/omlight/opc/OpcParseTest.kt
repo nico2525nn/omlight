@@ -172,7 +172,7 @@ class OpcParseTest {
     fun connectMode_parses() {
         assertEquals(ConnectMode.PRIVATE, ConnectMode.of("private"))
         assertEquals(ConnectMode.ONETIME, ConnectMode.of("onetime"))
-        assertEquals(ConnectMode.OPC, ConnectMode.of("OPC"))
+        assertEquals(ConnectMode.PLAY_ONLY_PRIVATE, ConnectMode.of("playmodeonly_private"))
         assertEquals(ConnectMode.UNKNOWN, ConnectMode.of("weird"))
     }
 }

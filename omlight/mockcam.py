@@ -582,7 +582,8 @@ def save_shot(r: dict) -> None:
             f.write(r["bytes"])
 
 
-COMMANDLIST = """<cgi name="switch_cammode"><http_method type="get">
+COMMANDLIST = """<cgi name="get_connectmode"><http_method type="get"/></cgi>
+<cgi name="switch_cammode"><http_method type="get">
 <cmd1 name="mode"><param1 name="rec"><cmd2 name="lvqty"><param2 name="0320x0240"/><param2 name="0640x0480"/><param2 name="0800x0600"/><param2 name="1024x0768"/><param2 name="1280x0960"/></cmd2></param1><param1 name="play"/><param1 name="shutter"/></cmd1>
 </http_method></cgi>
 <cgi name="get_imglist"><http_method type="get">

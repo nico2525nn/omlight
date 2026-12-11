@@ -2,53 +2,53 @@ package com.omlight.opc
 
 /**
  * Everything body-specific, decided ONCE at connect from the camera's own
- * answers (connect mode + command list + caminfo). Feature code asks the
- * profile instead of sprinkling capability checks and probes.
+ * answers (connect mode + command list + caminfo), following the stock
+ * OI.Share v1.5 rules. Feature code asks the profile instead of probing.
  *
- * Two wire dialects exist:
- * - Shipping OM-D / PEN / OM (OI.Share "private"): `switch_cammode`,
- *   `starttake`, `ctrlzoom&move=`, optional `exec_shutter` + mode=shutter.
- * - AIR A01 era (spec 1.0a): `switch_cameramode`, `newstarttake`,
- *   `newctrlzoom`, delete/protect under mode=playmaintenance.
- *
- * Unknown bodies (no command list) get permissive defaults; the few
- * spellings that differ are probed once by [OpcCamera] and pinned.
+ * The stock app speaks one dialect (`switch_cammode`, `starttake`,
+ * `ctrlzoom&move=`, `exec_shutter`) and decides support from command-list
+ * presence: a body is remote-capable only when all of [REMOTE_REQUIRED]
+ * are listed. Model names are not used for protocol decisions.
  */
 data class CameraProfile(
     val connectMode: ConnectMode,
     val info: CameraInfo,
     val caps: Capabilities,
-    /** Mode switch CGI, null = unknown (probe). */
-    val modeCgi: String?,
-    val takeCom: String,
-    val movieStartCom: String,
-    val movieStopCom: String,
-    val zoom: Zoom,
-    /** Body has the remote-release path (mode=shutter + exec_shutter). */
+    /** Command-list `<version>`, e.g. "4.00"; "" when absent. */
+    val version: String,
+    /** Remote shooting (liveview, take, props) is available. */
+    val remote: Boolean,
+    val zoom: Boolean,
+    val canZoomToEnd: Boolean,
+    /** Body has remote release (mode=shutter + exec_shutter). */
     val shutterMode: Boolean,
-    /** Liveview sizes advertised under mode=rec, ascending. */
+    /** Shutter uses the one-shot pair `1st2ndpush` / `2nd1strelease` (stock default). */
+    val oneShotShutter: Boolean,
+    /** Liveview sizes advertised under mode=rec, ascending by area. */
     val liveviewSizes: List<String>,
-    val pushEvents: Boolean,
     val canErase: Boolean,
-    val canProtect: Boolean,
-    /** Delete/protect need mode=playmaintenance (AIR dialect). */
-    val adminInMaintenance: Boolean,
     val canSelfTimer: Boolean,
     val canTakeReady: Boolean,
     val afLock: AfLock,
-    val canZoomToEnd: Boolean,
     val canProps: Boolean,
     val dualSlot: Boolean,
     val canPowerOff: Boolean,
+    /** `exec_pwoff.cgi?mode=withble` (play-only private bodies that list it). */
+    val powerOffWithBle: Boolean,
     val canClearReservations: Boolean,
+    /** Periodic `set_timeout` (stock: play-only private bodies that list it). */
+    val keepAlive: Boolean,
+    /** `get_resizeimg` size for display previews. */
+    val previewSize: String,
+    /** RAW previews via `get_screennail`. */
+    val rawPreview: Boolean,
+    /** Version 2.20 bodies want DIR/utctime URL-encoded (stock quirk). */
+    val encodeQuery: Boolean,
 ) {
-    enum class Zoom { CTRLZOOM, NEWCTRLZOOM, NONE }
-
     enum class AfLock { ASSIGN_AFLOCK, ASSIGN_AFFRAME, NONE }
 
-    val model: String get() = info.model.ifEmpty { "OPC camera" }
+    val model: String get() = info.model.ifEmpty { "カメラ" }
     val isOneTime: Boolean get() = connectMode == ConnectMode.ONETIME
-    val isAir: Boolean get() = modeCgi == CGI_CAMERAMODE
 
     /** Preferred liveview size: 640x480 is the bandwidth sweet spot. */
     val liveviewSize: String
@@ -59,67 +59,65 @@ data class CameraProfile(
         }
 
     companion object {
-        const val CGI_CAMMODE = "switch_cammode"
-        const val CGI_CAMERAMODE = "switch_cameramode"
         const val DEFAULT_LVQTY = "0640x0480"
+        private const val MODE_CGI = "switch_cammode"
+
+        /** Stock support check (all must be listed). */
+        val REMOTE_REQUIRED = listOf("get_connectmode", "switch_cammode", "exec_takemotion", "exec_takemisc", "get_camprop")
 
         fun resolve(connectMode: ConnectMode, info: CameraInfo, caps: Capabilities): CameraProfile {
-            val unknown = caps.isUnknown
-            val modeCgi = when {
-                caps.has(CGI_CAMMODE) -> CGI_CAMMODE
-                caps.has(CGI_CAMERAMODE) -> CGI_CAMERAMODE
-                else -> null
-            }
-            // Spelling: advertised takes win; otherwise the dialect implied by
-            // the mode CGI / connect mode; private bodies are the default.
-            val air = when {
-                caps.hasArg("exec_takemotion", "com", "starttake") -> false
-                caps.hasArg("exec_takemotion", "com", "newstarttake") -> true
-                modeCgi == CGI_CAMERAMODE -> true
-                connectMode == ConnectMode.OPC && modeCgi == null -> true
-                else -> false
-            }
-            val zoom = when {
-                caps.hasArg("exec_takemisc", "com", "ctrlzoom") -> Zoom.CTRLZOOM
-                caps.hasArg("exec_takemisc", "com", "newctrlzoom") -> Zoom.NEWCTRLZOOM
-                unknown -> if (air) Zoom.NEWCTRLZOOM else Zoom.CTRLZOOM
-                else -> Zoom.NONE
-            }
-            val sizes = (if (modeCgi != null) caps.nestedValues(modeCgi, "mode", "rec", "lvqty") else emptyList())
-                .ifEmpty { caps.nestedValues("exec_takemisc", "com", "startliveview", "lvqty") }
+            val remote = REMOTE_REQUIRED.all(caps::has)
+            val sizes = caps.nestedValues(MODE_CGI, "mode", "rec", "lvqty")
                 .sortedBy { s -> s.split('x').mapNotNull { it.toIntOrNull() }.fold(1) { a, b -> a * b } }
             val afLock = when {
-                caps.hasArg("exec_takemotion", "com", "assignaflock") -> AfLock.ASSIGN_AFLOCK
+                caps.hasArg("exec_takemotion", "com", "assignaflock") &&
+                    caps.hasArg("exec_takemotion", "com", "releaseaflock") -> AfLock.ASSIGN_AFLOCK
                 caps.hasArg("exec_takemotion", "com", "assignafframe") -> AfLock.ASSIGN_AFFRAME
-                unknown -> AfLock.ASSIGN_AFFRAME
                 else -> AfLock.NONE
             }
+            val zoom = caps.hasArg("exec_takemisc", "com", "ctrlzoom")
+            val version = normalizeVersion(caps.version)
             return CameraProfile(
                 connectMode = connectMode,
                 info = info,
                 caps = caps,
-                modeCgi = modeCgi,
-                takeCom = if (air) "newstarttake" else "starttake",
-                movieStartCom = if (air) "newstartmovietake" else "startmovietake",
-                movieStopCom = if (air) "newstopmovietake" else "stopmovietake",
-                zoom = zoom,
-                shutterMode = caps.has("exec_shutter") &&
-                    modeCgi == CGI_CAMMODE && caps.hasArg(CGI_CAMMODE, "mode", "shutter"),
+                version = version,
+                remote = remote,
+                zoom = remote && zoom,
+                canZoomToEnd = remote && zoom && caps.hasArg("exec_takemisc", "move", "teleterm"),
+                shutterMode = caps.has("exec_shutter") && caps.hasArg(MODE_CGI, "mode", "shutter"),
+                oneShotShutter = caps.hasArg("exec_shutter", "com", "1st2ndpush") &&
+                    caps.hasArg("exec_shutter", "com", "2nd1strelease"),
                 liveviewSizes = sizes,
-                pushEvents = caps.has("start_pushevent"),
                 canErase = caps.has("exec_erase"),
-                canProtect = caps.has("exec_protect"),
-                adminInMaintenance = modeCgi == CGI_CAMERAMODE,
-                canSelfTimer = caps.has("set_takemode"),
-                canTakeReady = caps.allowsArg("exec_takemotion", "com", "takeready"),
-                afLock = afLock,
-                canZoomToEnd = zoom == Zoom.CTRLZOOM &&
-                    (unknown || caps.hasArg("exec_takemisc", "move", "teleterm")),
-                canProps = caps.allows("get_camprop"),
-                dualSlot = caps.has("set_playtargetslot"),
-                canPowerOff = caps.allows("exec_pwoff"),
+                canSelfTimer = remote && caps.has("set_takemode"),
+                canTakeReady = caps.hasArg("exec_takemotion", "com", "takeready"),
+                afLock = if (remote) afLock else AfLock.NONE,
+                canProps = remote,
+                dualSlot = caps.has("set_playtargetslot") || info.dualSlot,
+                canPowerOff = caps.has("exec_pwoff"),
+                powerOffWithBle = connectMode == ConnectMode.PLAY_ONLY_PRIVATE &&
+                    caps.hasArg("exec_pwoff", "mode", "withble"),
                 canClearReservations = caps.has("clear_resvflg"),
+                keepAlive = connectMode == ConnectMode.PLAY_ONLY_PRIVATE && caps.has("set_timeout"),
+                previewSize = pickPreviewSize(caps),
+                rawPreview = info.rawPreview ?: caps.has("get_screennail"),
+                encodeQuery = version == "2.20",
             )
+        }
+
+        /** "\n  4.00 \n" -> "4.00". */
+        fun normalizeVersion(v: String): String = v.trim()
+
+        /**
+         * Largest advertised resize ≤ 1920 (sharp enough for a phone, cheap
+         * for the body); the stock default 1024 when nothing is listed.
+         */
+        private fun pickPreviewSize(caps: Capabilities): String {
+            val listed = (caps.nestedValues("get_resizeimg", "DIR", "", "size") +
+                caps.nestedValues("get_resizeimg_witherr", "DIR", "", "size"))
+                .mapNotNull { it.toIntOrNull() }
+            return listed.filter { it <= 1920 }.maxOrNull()?.toString() ?: "1024"
         }
     }
 }

@@ -11,7 +11,6 @@ import com.omlight.opc.CamProp
 import com.omlight.opc.CameraProfile
 import com.omlight.opc.HttpStatusException
 import com.omlight.opc.OpcCamera
-import com.omlight.opc.PushEvent
 import com.omlight.opc.TakeFailedException
 import com.omlight.opc.isLinkFailure
 import com.omlight.session.CameraSession
@@ -70,21 +69,12 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
                 if (cam != null && visible) startLive()
             }
         }
-        viewModelScope.launch {
-            CameraSession.events.collect { ev ->
-                when (ev.id) {
-                    PushEvent.MOVIE_STARTED -> recording = true
-                    PushEvent.MOVIE_STOPPED -> recording = false
-                    PushEvent.PROP_CHANGED -> if (props.isNotEmpty()) loadProps()
-                }
-            }
-        }
     }
 
     /** Liveview runs exactly while the shoot tab is on screen. */
     fun setVisible(v: Boolean) {
-        visible = v
-        if (v) {
+        visible = v && profile?.remote == true
+        if (visible) {
             startLive()
             if (props.isEmpty()) loadProps()
         } else {

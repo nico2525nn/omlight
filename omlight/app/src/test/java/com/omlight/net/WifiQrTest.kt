@@ -37,4 +37,31 @@ class WifiQrTest {
         assertTrue(WifiQr.looksLikeCamera("E-M5MarkII"))
         assertFalse(WifiQr.looksLikeCamera("HomeWiFi"))
     }
+
+    private fun enc(s: String) = WifiQr.decode(s) // self-inverse table
+
+    @Test
+    fun tableIsSelfInverse() {
+        val sample = "OM-1_ABCxyz 059,"
+        // '_' is outside the table and is dropped, like the stock app.
+        assertEquals("OM-1ABCxyz 059,", WifiQr.decode(WifiQr.decode(sample)))
+    }
+
+    @Test
+    fun parsesOis1() {
+        val c = WifiQr.parse("OIS1,${enc("E-M5MarkII-P-123")},${enc("abcd1234")}")!!
+        assertEquals("E-M5MarkII-P-123", c.ssid)
+        assertEquals("abcd1234", c.pass)
+        assertFalse(c.wpa3)
+    }
+
+    @Test
+    fun parsesOis3WithWpa3AndBle() {
+        val c = WifiQr.parse("OIS3,${enc("3")},${enc("2")},${enc("OM-1-P-9")},${enc("pass5678")},${enc("OM-1")},${enc("012345")}")!!
+        assertEquals("OM-1-P-9", c.ssid)
+        assertEquals("pass5678", c.pass)
+        assertTrue(c.wpa3)
+        assertEquals("OM-1", c.bleName)
+        assertEquals("012345", c.blePass)
+    }
 }

@@ -140,7 +140,8 @@ fun AppRoot() {
             }
         },
         bottomBar = {
-            ShortNavigationBar {
+            // Bodies without remote shooting (stock 5-command check) get no shoot tab.
+            if (profile?.remote != false) ShortNavigationBar {
                 ShortNavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },

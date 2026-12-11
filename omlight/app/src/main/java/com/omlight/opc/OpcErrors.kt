@@ -10,8 +10,8 @@ import java.io.IOException
 open class OpcException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** Non-2xx HTTP status. 503 means busy (capture/write in progress). */
-class HttpStatusException(val cgi: String, val code: Int) :
-    OpcException("$cgi: HTTP $code") {
+class HttpStatusException(val cgi: String, val code: Int, val errorCode: String? = null) :
+    OpcException("$cgi: HTTP $code" + (errorCode?.let { " (errorcode $it)" } ?: "")) {
     val isBusy: Boolean get() = code == 503
     val isNotFound: Boolean get() = code == 404
 }

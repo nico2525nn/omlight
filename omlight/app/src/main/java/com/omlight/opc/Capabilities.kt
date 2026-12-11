@@ -7,8 +7,8 @@ package com.omlight.opc
  * `arg=value` strings loses WHICH value enables a nested argument (lvqty
  * exists only under mode=rec). The tree keeps that.
  *
- * An empty document means "unknown" (old firmware without the CGI), and
- * [allows] is then permissive so the caller may try the command.
+ * An empty document means the body did not answer the CGI; like the stock
+ * app, nothing beyond plain browsing is offered then.
  */
 data class Capabilities(
     val version: String = "",
@@ -21,16 +21,9 @@ data class Capabilities(
 
     fun has(cgi: String): Boolean = commands.containsKey(cgi)
 
-    /** True when advertised, or when the list is unknown. */
-    fun allows(cgi: String): Boolean = isUnknown || has(cgi)
-
     /** True when `arg=value` appears anywhere under [cgi]. */
     fun hasArg(cgi: String, arg: String, value: String): Boolean =
         commands[cgi]?.args?.any { it.contains(arg, value) } == true
-
-    /** Advertised, or unknown list. */
-    fun allowsArg(cgi: String, arg: String, value: String): Boolean =
-        isUnknown || hasArg(cgi, arg, value)
 
     /** Values of [nested] valid under [arg]=[value] in [cgi]. */
     fun nestedValues(cgi: String, arg: String, value: String, nested: String): List<String> {

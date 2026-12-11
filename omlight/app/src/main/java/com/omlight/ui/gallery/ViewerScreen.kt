@@ -35,12 +35,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingToolbarDefaults
@@ -135,7 +130,6 @@ fun ViewerScreen(vm: GalleryViewModel, transfer: TransferState) {
                 if (current != null) {
                     val saved = current.path in vm.saved
                     val queued = current.path in transfer.pendingPaths || transfer.active?.path == current.path
-                    var menu by remember { mutableStateOf(false) }
                     HorizontalFloatingToolbar(
                         expanded = true,
                         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -154,31 +148,8 @@ fun ViewerScreen(vm: GalleryViewModel, transfer: TransferState) {
                         },
                     ) {
                         IconButton(onClick = { infoFor = current }) { Icon(Icons.Outlined.Info, "情報") }
-                        if (vm.canProtect || vm.canDelete) {
-                            Box {
-                                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "その他") }
-                                DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                    if (vm.canProtect) {
-                                        DropdownMenuItem(
-                                            text = { Text("保護する") },
-                                            leadingIcon = { Icon(Icons.Outlined.Lock, null) },
-                                            onClick = { menu = false; vm.protect(current, true) },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("保護を解除") },
-                                            leadingIcon = { Icon(Icons.Outlined.LockOpen, null) },
-                                            onClick = { menu = false; vm.protect(current, false) },
-                                        )
-                                    }
-                                    if (vm.canDelete) {
-                                        DropdownMenuItem(
-                                            text = { Text("カメラから削除") },
-                                            leadingIcon = { Icon(Icons.Outlined.Delete, null) },
-                                            onClick = { menu = false; confirmDelete = current },
-                                        )
-                                    }
-                                }
-                            }
+                        if (vm.canDelete) {
+                            IconButton(onClick = { confirmDelete = current }) { Icon(Icons.Outlined.Delete, "カメラから削除") }
                         }
                     }
                 }
