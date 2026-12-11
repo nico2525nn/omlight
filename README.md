@@ -47,15 +47,27 @@ stdlib のみ、pip 不要。
 
 詳細は [`OMLight_OPC_Protocol_Guide_JA.md`](OMLight_OPC_Protocol_Guide_JA.md)。
 
-## 意図的に入れない CGI
+## 構成
 
-純正 APK の全 68 CGI を調査済み。以下 10 種は危険・無意味のため移植しない:
+```
+opc/        プロトコル層 (Android 非依存・JVM テスト可)
+            OpcHttp      HTTP 輸送 (UA ネゴシエーション、503 再試行、キャンセル可能)
+            CameraProfile  command list から機種差を接続時に一度だけ決定
+            ModeGate     PLAY/REC/SHUTTER のモード排他 (同モードは共有、別モードは待つ)
+            OpcCamera    一覧・サムネ・プレビュー・撮影・ライブビュー・プロパティ
+net/        カメラ Wi-Fi の発見・参加・ソケットのバインド
+session/    接続の唯一の持ち主。リンク断を検知して自動再接続
+transfer/   保存キュー (ジャーナル付き)、Range 再開、検証、MediaStore 公開
+ui/         Compose (Material 3 Expressive)
+```
+
+## 入れない CGI
+
+以下は危険・無意味のため使わない:
 
 | CGI | 理由 |
 |---|---|
-| `fwup_*` (7 種) | ファームウェア更新。失敗=文鎮化。純正に任せる |
+| `fwup_*` | ファームウェア更新。失敗=文鎮化。純正に任せる |
 | `send_agpsassistdata`, `update_agpsassistdata` | A-GPS 書き込み。効果不明・副作用あり |
 | `clear_cameralogdata` | カメラ内ログ消去。消す理由がない |
-
-読み取り系 (`get_*`, `check_*`) と撮影・転送・設定系は全移植済み。
-`exec_reboot` / `exec_pwoff` / `clear_resvflg` は確認 UI 付きで実装。
+| MySet 書き戻し | 検証できないバイナリをカメラ設定に書くため保留 |

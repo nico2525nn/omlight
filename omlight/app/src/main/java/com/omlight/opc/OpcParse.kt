@@ -1,0 +1,271 @@
+package com.omlight.opc
+
+import android.util.Xml
+import java.util.Calendar
+import org.xmlpull.v1.XmlPullParser
+
+/** Pure parsers for the OPC wire formats. */
+object OpcParse {
+
+    /**
+     * Parser factory. Production uses the platform parser; JVM tests
+     * inject kxml2 (android.util.Xml is a stub there).
+     */
+    internal var newParser: () -> XmlPullParser = { Xml.newPullParser() }
+
+    // -- get_imglist.cgi -------------------------------------------------------
+    // "VER_100\r\n" then "<dir>,<file>,<size>,<attr>,<date>,<time>" lines.
+
+    fun imgList(body: String): List<CamEntry> =
+        body.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("VER_") }
+            .mapNotNull(::entry)
+            .toList()
+
+    private fun entry(line: String): CamEntry? {
+        val p = line.split(',')
+        if (p.size != 6) return null
+        val dir = p[0].trim()
+        val file = p[1].trim()
+        if (dir.isEmpty() || file.isEmpty()) return null
+        val attr = p[3].trim().toIntOrNull() ?: 0
+        // hidden / system / volume label
+        if (attr and (ATTR_HIDDEN or ATTR_SYSTEM or ATTR_VOLUME) != 0) return null
+        return CamEntry(
+            path = if (dir.endsWith('/')) "$dir$file" else "$dir/$file",
+            sizeBytes = p[2].trim().toLongOrNull() ?: 0L,
+            isDirectory = attr and ATTR_DIR != 0,
+            takenAtMillis = dcfToMillis(p[4].trim().toIntOrNull() ?: 0, p[5].trim().toIntOrNull() ?: 0),
+        )
+    }
+
+    /**
+     * FAT date/time bit fields. Camera clock has no zone: read as local.
+     * date: 15-9 year-1980, 8-5 month, 4-0 day. time: 15-11 h, 10-5 m, 4-0 s/2.
+     */
+    fun dcfToMillis(date: Int, time: Int): Long {
+        val year = 1980 + ((date shr 9) and 0x7F)
+        val month = (date shr 5) and 0x0F
+        val day = date and 0x1F
+        val hour = (time shr 11) and 0x1F
+        val min = (time shr 5) and 0x3F
+        val sec = (time and 0x1F) * 2
+        if (month !in 1..12 || day !in 1..31 || hour > 23 || min > 59 || sec > 59) return 0L
+        return Calendar.getInstance().run {
+            clear()
+            set(year, month - 1, day, hour, min, sec)
+            timeInMillis
+        }
+    }
+
+    // -- small XML bodies -------------------------------------------------------
+
+    /**
+     * Depth-1 and depth-2 text elements as name -> text. Shipping bodies
+     * often omit the `<response>` wrapper (`<connectmode>private</connectmode>`
+     * at top level), so both shapes land here.
+     */
+    fun xmlFlat(body: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (body.isBlank()) return out
+        try {
+            val p = newParser()
+            p.setInput(body.reader())
+            var depth = 0
+            var key: String? = null
+            var keyDepth = 0
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                when (ev) {
+                    XmlPullParser.START_TAG -> {
+                        depth++
+                        if (depth <= 2) {
+                            key = p.name
+                            keyDepth = depth
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        val k = key
+                        if (k != null && (keyDepth == 2 || (keyDepth == 1 && depth == 1))) {
+                            val t = p.text.trim()
+                            if (t.isNotEmpty()) out[k] = t
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        if (depth == keyDepth) key = null
+                        depth--
+                    }
+                }
+                ev = p.next()
+            }
+        } catch (_: Exception) {
+            // Malformed: keep what parsed.
+        }
+        return out
+    }
+
+    /** `get_camprop.cgi?com=desc&propname=desclist`. */
+    fun camPropList(body: String): List<CamProp> {
+        val out = ArrayList<CamProp>()
+        try {
+            val p = newParser()
+            p.setInput(body.reader())
+            var name: String? = null
+            var attr: String? = null
+            var value: String? = null
+            var enum: String? = null
+            var cur: String? = null
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                when (ev) {
+                    XmlPullParser.START_TAG -> {
+                        cur = p.name
+                        if (cur == "desc") {
+                            name = null; attr = null; value = null; enum = null
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        val t = p.text.trim()
+                        if (t.isNotEmpty()) when (cur) {
+                            "propname" -> name = t
+                            "attribute" -> attr = t
+                            "value" -> value = t
+                            "enum" -> enum = t
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val n = name
+                        val v = value
+                        if (p.name == "desc" && n != null && v != null) {
+                            out += CamProp(
+                                name = n,
+                                value = v,
+                                writable = attr == "getset",
+                                values = enum?.split(' ')?.filter { it.isNotEmpty() }.orEmpty(),
+                            )
+                        }
+                        cur = null
+                    }
+                }
+                ev = p.next()
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun camInfo(body: String): CameraInfo {
+        val m = xmlFlat(body)
+        return CameraInfo(model = m["model"].orEmpty(), raw = m)
+    }
+
+    /**
+     * `get_commandlist.cgi`. Handles `<cmd1>/<param1>/…` (shipping) and
+     * `<cmd>/<param>` (draft), names with or without `.cgi`.
+     */
+    fun capabilities(body: String): Capabilities {
+        var version = ""
+        val support = LinkedHashSet<String>()
+        val commands = LinkedHashMap<String, Capabilities.Command>()
+        class ArgFrame(val name: String, val values: MutableList<Capabilities.Value> = ArrayList())
+        class ValueFrame(val value: String, val nested: MutableList<Capabilities.Arg> = ArrayList())
+        try {
+            val p = newParser()
+            p.setInput(body.reader())
+            var cgi: String? = null
+            var method = Capabilities.Method.GET
+            var inMethod = false
+            var inVersion = false
+            val args = ArrayDeque<ArgFrame>()
+            val vals = ArrayDeque<ValueFrame>()
+            val top = ArrayList<Capabilities.Arg>()
+
+            fun closeValue() {
+                val v = vals.removeLastOrNull() ?: return
+                args.lastOrNull()?.values?.add(Capabilities.Value(v.value, v.nested.toList()))
+            }
+
+            fun closeArg() {
+                val a = args.removeLastOrNull() ?: return
+                val tree = Capabilities.Arg(a.name, a.values.toList())
+                vals.lastOrNull()?.nested?.add(tree) ?: top.add(tree)
+            }
+
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                when (ev) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = p.name
+                        val nameAttr = p.getAttributeValue(null, "name")?.trim().orEmpty()
+                        when {
+                            tag == "cgi" -> {
+                                cgi = nameAttr.removeSuffix(".cgi").ifEmpty { null }
+                                method = Capabilities.Method.GET
+                                inMethod = false
+                                args.clear(); vals.clear(); top.clear()
+                            }
+                            tag == "http_method" -> {
+                                inMethod = true
+                                method = if (p.getAttributeValue(null, "type")?.lowercase() == "post") {
+                                    Capabilities.Method.POST
+                                } else {
+                                    Capabilities.Method.GET
+                                }
+                            }
+                            tag == "version" -> inVersion = true
+                            tag == "support" -> p.getAttributeValue(null, "func")?.let { support += it }
+                            tag.startsWith("cmd") && cgi != null && inMethod -> args.addLast(ArgFrame(nameAttr))
+                            tag.startsWith("param") && cgi != null && inMethod -> vals.addLast(ValueFrame(nameAttr))
+                        }
+                    }
+                    XmlPullParser.TEXT -> if (inVersion) {
+                        p.text.trim().takeIf { it.isNotEmpty() }?.let { version = it }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val tag = p.name
+                        when {
+                            tag.startsWith("param") -> closeValue()
+                            tag.startsWith("cmd") -> closeArg()
+                            tag == "version" -> inVersion = false
+                            tag == "cgi" -> {
+                                while (vals.isNotEmpty()) closeValue()
+                                while (args.isNotEmpty()) closeArg()
+                                cgi?.let { commands[it] = Capabilities.Command(method, top.toList()) }
+                                cgi = null
+                            }
+                        }
+                    }
+                }
+                ev = p.next()
+            }
+        } catch (_: Exception) {
+            // Partial document is still useful.
+        }
+        return Capabilities(version, support, commands)
+    }
+
+    /**
+     * Command reply check. Shipping bodies answer `<errorcode>` on refusal;
+     * takes answer `<take>ok|ng</take>`; old firmware ACKs with an empty
+     * body. Throws on refusal.
+     */
+    fun checkOk(cgi: String, body: String) {
+        if (body.isBlank()) return
+        val m = xmlFlat(body)
+        m["errorcode"]?.let { throw CameraErrorException(cgi, it, body) }
+        m["take"]?.let { take ->
+            if (!take.equals("ok", ignoreCase = true)) {
+                throw TakeFailedException(focusFailed = m["affocus"].equals("ng", ignoreCase = true))
+            }
+            return
+        }
+        val r = m["result"]
+        if (r != null && !r.equals("ok", ignoreCase = true)) throw CameraErrorException(cgi, null, body)
+    }
+
+    private const val ATTR_HIDDEN = 0x02
+    private const val ATTR_SYSTEM = 0x04
+    private const val ATTR_VOLUME = 0x08
+    private const val ATTR_DIR = 0x10
+}

@@ -1,0 +1,87 @@
+package com.omlight.transfer
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One original-file download. Identity = camera path + size + DCF time. */
+data class DlItem(val path: String, val sizeBytes: Long, val takenAt: Long = 0L) {
+    val name: String get() = path.substringAfterLast('/')
+}
+
+/**
+ * Persistent transfer bookkeeping (SharedPreferences JSON):
+ *
+ * 1. History of verified downloads, so re-enqueueing a saved file is a
+ *    no-op. Bounded: newest [MAX_HISTORY], expiring after [KEEP_DAYS].
+ * 2. The pending queue (active item first), written before every change
+ *    so a killed process resumes exactly where it stopped.
+ */
+class TransferStore(ctx: Context) {
+
+    private val prefs = ctx.applicationContext.getSharedPreferences("transfer", Context.MODE_PRIVATE)
+
+    private data class Done(val item: DlItem, val savedAt: Long)
+
+    @Synchronized
+    fun isDone(item: DlItem): Boolean =
+        item.sizeBytes > 0 && loadDone().any { it.item == item }
+
+    @Synchronized
+    fun markDone(item: DlItem) {
+        val now = System.currentTimeMillis()
+        val cutoff = now - KEEP_DAYS * 24L * 3600 * 1000
+        val list = loadDone()
+            .filter { it.item.path != item.path && it.savedAt >= cutoff }
+            .takeLast(MAX_HISTORY - 1) + Done(item, now)
+        saveDone(list)
+    }
+
+    @Synchronized
+    fun history(): List<DlItem> = loadDone().map { it.item }
+
+    @Synchronized
+    fun clearHistory() {
+        prefs.edit().remove(KEY_DONE).apply()
+    }
+
+    @Synchronized
+    fun saveQueue(items: List<DlItem>) {
+        // commit(): the journal must be on disk before bytes are trusted.
+        prefs.edit().putString(KEY_QUEUE, JSONArray(items.map(::toJson)).toString()).commit()
+    }
+
+    @Synchronized
+    fun loadQueue(): List<DlItem> = parse(prefs.getString(KEY_QUEUE, null)) { fromJson(it) }
+
+    private fun loadDone(): List<Done> = parse(prefs.getString(KEY_DONE, null)) {
+        Done(fromJson(it), it.optLong("saved", System.currentTimeMillis()))
+    }
+
+    private fun saveDone(list: List<Done>) {
+        val a = JSONArray(list.map { toJson(it.item).put("saved", it.savedAt) })
+        prefs.edit().putString(KEY_DONE, a.toString()).apply()
+    }
+
+    private fun toJson(i: DlItem) = JSONObject().put("p", i.path).put("s", i.sizeBytes).put("t", i.takenAt)
+
+    private fun fromJson(o: JSONObject) = DlItem(o.getString("p"), o.getLong("s"), o.optLong("t"))
+
+    private fun <T> parse(raw: String?, f: (JSONObject) -> T): List<T> {
+        if (raw == null) return emptyList()
+        return try {
+            val a = JSONArray(raw)
+            List(a.length()) { f(a.getJSONObject(it)) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    companion object {
+        // v1 keys kept: existing installs keep their history.
+        private const val KEY_DONE = "done_v1"
+        private const val KEY_QUEUE = "queue_v2"
+        private const val MAX_HISTORY = 5000
+        private const val KEEP_DAYS = 90L
+    }
+}

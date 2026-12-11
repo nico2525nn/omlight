@@ -10,7 +10,7 @@
     <!-- Android 10+: request the camera AP without touching system Wi-Fi settings. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"
         android:maxSdkVersion="28" />
-    <!-- Foreground download service (USB transfers in the background). -->
+    <!-- Foreground download service (transfers keep running in the background). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Wi-Fi scan / SSID visibility for camera discovery (Android 8+ needs location). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
@@ -31,6 +33,7 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
+        android:name=".OMLightApp"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/backup_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -50,7 +53,7 @@
         </activity>
 
         <service
-            android:name=".dl.DownloadService"
+            android:name=".transfer.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>
