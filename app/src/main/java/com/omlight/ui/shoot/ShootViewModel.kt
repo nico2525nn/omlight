@@ -18,6 +18,7 @@ import com.omlight.session.SessionState
 import com.omlight.ui.common.Messages
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -92,8 +93,13 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startLive() {
         val cam = camera ?: return
-        if (liveJob?.isActive == true) return
+        val prev = liveJob
+        if (prev != null && prev.isActive && !prev.isCancelled) return
         liveJob = viewModelScope.launch {
+            // A stopping stream still sends `stopliveview`: let it finish
+            // first so it can't kill the stream we're about to start.
+            prev?.cancelAndJoin()
+            val me = coroutineContext[Job]
             liveOn = true
             liveFailed = false
             try {
@@ -104,8 +110,10 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
                 CameraSession.report(cam, e)
                 liveFailed = true
             } finally {
-                liveOn = false
-                frame = null
+                if (liveJob === me) {
+                    liveOn = false
+                    frame = null
+                }
             }
         }
     }
@@ -122,9 +130,9 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
         liveJob = null
     }
 
+    /** Cancel; the job stays referenced so a restart waits for its cleanup. */
     private fun stopLive() {
         liveJob?.cancel()
-        liveJob = null
     }
 
     fun shoot(at: Pair<Float, Float>? = null) {
@@ -160,7 +168,8 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
         try {
             cam.takePicture(point)
         } catch (e: HttpStatusException) {
-            if (!(cam.liveViewActive.value && cam.profile.shutterMode)) throw e
+            // Busy (503) is transient: report it, don't tear down liveview.
+            if (e.isBusy || !(cam.liveViewActive.value && cam.profile.shutterMode)) throw e
             stopLiveAndWait()
             try {
                 cam.takePicture()

@@ -44,7 +44,14 @@ class ThumbStore(ctx: Context) {
     fun put(path: String, size: Long, thumb: Thumb) {
         try {
             if (thumb.jpeg.isEmpty()) return
-            fileFor(path, size).writeBytes(thumb.jpeg)
+            // tmp + rename: a killed process never leaves a torn JPEG behind.
+            val f = fileFor(path, size)
+            val tmp = File(dir, f.name + ".tmp")
+            tmp.writeBytes(thumb.jpeg)
+            if (!tmp.renameTo(f)) {
+                tmp.delete()
+                return
+            }
             val sc = sidecarFor(path, size)
             if (thumb.degrees != 0) sc.writeText(thumb.degrees.toString())
             else sc.delete()

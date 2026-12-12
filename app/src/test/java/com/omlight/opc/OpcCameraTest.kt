@@ -1,7 +1,12 @@
 package com.omlight.opc
 
 import java.util.Collections
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -208,6 +213,16 @@ class OpcCameraTest {
             ),
             log.toList(),
         )
+    }
+
+    @Test
+    fun cancelledShotStillReleasesTheShutter() = runBlocking {
+        val cam = connect()
+        log.clear()
+        val shot = launch(Dispatchers.IO) { cam.takePicture() }
+        withTimeout(5_000) { while ("exec_shutter.cgi?com=1st2ndpush" !in log) delay(10) }
+        shot.cancelAndJoin()
+        withTimeout(5_000) { while ("exec_shutter.cgi?com=2nd1strelease" !in log) delay(10) }
     }
 
     @Test

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+. Transfer history/queue are device-local camera state:
+     restored on another phone they would make saves silently skip. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="transfer.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="transfer.xml" />
+    </device-transfer>
+</data-extraction-rules>

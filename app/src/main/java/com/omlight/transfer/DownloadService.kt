@@ -21,7 +21,7 @@ import com.omlight.session.CameraSession
 import com.omlight.ui.common.formatSpeed
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -63,7 +63,12 @@ class DownloadService : LifecycleService() {
             Transfers.state
                 .map { it.phase to (it.done to (it.pending to (it.activeBytes / (256 * 1024)))) }
                 .distinctUntilChanged()
-                .collectLatest { notify(notification(Transfers.state.value)) }
+                .conflate()
+                .collect {
+                    notify(notification(Transfers.state.value))
+                    // Stay well under the NotificationManager rate limit.
+                    delay(NOTIFY_MIN_INTERVAL_MS)
+                }
         }
     }
 
@@ -189,6 +194,7 @@ class DownloadService : LifecycleService() {
         private const val NOTIF_ID = 1
         private const val OWNER = "transfer"
         private const val WAKE_TIMEOUT_MS = 60 * 60_000L
+        private const val NOTIFY_MIN_INTERVAL_MS = 1_000L
         private const val WAKE_RENEW_MS = 50 * 60_000L
         private const val ACTION_PAUSE = "com.omlight.transfer.PAUSE"
         private const val ACTION_RESUME = "com.omlight.transfer.RESUME"

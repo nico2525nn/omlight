@@ -65,7 +65,7 @@ class MediaLibrary(ctx: Context) {
             )?.use { c ->
                 // "P1010001 (2).JPG" is still P1010001.JPG (uniqueName suffix).
                 while (c.moveToNext()) present += baseName(c.getString(0)) to c.getLong(1)
-            }
+            } ?: throw IOException("MediaStore unavailable") // never mistake "no answer" for "deleted"
         }
         return history.filter { (it.name to it.sizeBytes) in present }.map { it.path }.toSet()
     }

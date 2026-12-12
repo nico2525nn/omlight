@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** What the transfer queue is doing. */
 enum class TransferPhase {
@@ -60,6 +62,12 @@ object Transfers {
     private lateinit var store: TransferStore
     private lateinit var media: MediaLibrary
     private lateinit var downloader: Downloader
+
+    /**
+     * One worker at a time: a cancelled worker may still be publishing its
+     * file (NonCancellable); a new one must wait or it saves it twice.
+     */
+    private val workerLock = Mutex()
 
     /** Bumped by [discard] so a worker still finishing can't touch the new state. */
     @Volatile
@@ -150,12 +158,20 @@ object Transfers {
     fun clearHistory() = store.clearHistory()
 
     /** Camera paths saved on this phone and still present. */
-    fun savedPaths(): Set<String> = runCatching { media.stillSaved(store.history()) }.getOrDefault(emptySet())
+    fun savedPaths(): Set<String> = runCatching {
+        val history = store.history()
+        val present = media.stillSaved(history)
+        // Deleted on the phone: forget it, so saving it again works.
+        store.forget(history.filter { it.path !in present })
+        present
+    }.getOrDefault(emptySet())
 
     // -- worker (DownloadService) -----------------------------------------------------
 
     /** Drain the queue. Returns when empty, parked, or cancelled. */
-    suspend fun run(): Unit = withContext(Dispatchers.IO) {
+    suspend fun run(): Unit = workerLock.withLock { drain() }
+
+    private suspend fun drain(): Unit = withContext(Dispatchers.IO) {
         val gen = generation
         while (true) {
             // Pause gate: hold here until unpaused or parked. A long pause
@@ -237,7 +253,7 @@ object Transfers {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!e.isLinkFailure()) {
+                if (e is LocalSaveException || !e.isLinkFailure()) {
                     _state.update { it.copy(failed = it.failed + item) }
                     return Outcome.Failed
                 }

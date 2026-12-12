@@ -56,6 +56,16 @@ class TransferStore(ctx: Context) {
     @Synchronized
     fun history(): List<DlItem> = done().map { it.item }
 
+    /** Drop these exact items from the history (file gone from the phone). */
+    @Synchronized
+    fun forget(items: Collection<DlItem>) {
+        if (items.isEmpty()) return
+        val drop = items.toHashSet()
+        val list = done().filterNot { it.item in drop }
+        cache(list)
+        saveDone(list)
+    }
+
     @Synchronized
     fun clearHistory() {
         cache(emptyList())

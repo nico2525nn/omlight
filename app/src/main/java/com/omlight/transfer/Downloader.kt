@@ -26,6 +26,9 @@ import okhttp3.Response
  * - The staging file survives link loss and pause, so the next attempt
  *   continues from where the bytes stopped.
  */
+/** Saving on the phone failed (not the camera link). */
+class LocalSaveException(name: String, cause: Throwable) : Exception("$name: save failed", cause)
+
 class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
 
     class Progress(val bytes: Long, val total: Long)
@@ -45,7 +48,13 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
             // Publishing and bookkeeping must not be split by a cancel:
             // otherwise the next run would save the same file twice.
             withContext(NonCancellable) {
-                media.publish(tmp, item)
+                try {
+                    media.publish(tmp, item)
+                } catch (e: IOException) {
+                    // Phone-side (storage full, MediaStore refused): retrying
+                    // the camera link won't help.
+                    throw LocalSaveException(item.name, e)
+                }
                 onSaved()
                 tmp.delete()
             }

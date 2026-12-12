@@ -42,6 +42,9 @@ class OpcCamera private constructor(
     /** The body rejected the one-shot shutter pair once; use two-stage from now on. */
     @Volatile private var oneShotRefused = false
 
+    /** Liveview requested (possibly still waiting for REC or starting). */
+    private val liveViewWanted = java.util.concurrent.atomic.AtomicInteger()
+
     /** Local UDP port for liveview; 0 = ephemeral (emulators pin it to forward). */
     @Volatile var liveViewPort: Int = 0
 
@@ -228,7 +231,9 @@ class OpcCamera private constructor(
      */
     suspend fun takePicture(point: Pair<Int, Int>? = null) {
         when {
-            liveViewActive.value -> gate.with(CamMode.REC) { takeMotion(point) }
+            // Also while liveview is still starting: a SHUTTER request would
+            // queue behind the stream's REC and fire much later.
+            liveViewActive.value || liveViewWanted.get() > 0 -> gate.with(CamMode.REC) { takeMotion(point) }
             profile.shutterMode -> shutterRelease()
             else -> gate.with(CamMode.REC) {
                 if (profile.canTakeReady) runCatching { http.command("exec_takemotion.cgi", "com" to "takeready") }
@@ -254,22 +259,31 @@ class OpcCamera private constructor(
     private suspend fun shutterRelease() = gate.with(CamMode.SHUTTER) {
         suspend fun press(com: String) =
             OpcParse.checkOk("exec_shutter", http.command("exec_shutter.cgi", "com" to com))
+        // Every path releases in finally (NonCancellable): a cancel between
+        // press and release must never leave the shutter held down.
         if (profile.oneShotShutter && !oneShotRefused) {
             try {
                 press("1st2ndpush")
                 delay(300)
-                withContext(NonCancellable) { runCatching { press("2nd1strelease") } }
-                return@with
             } catch (e: OpcException) {
-                if (e is TakeFailedException) throw e
+                // Busy (503) or a failed take is not a refusal of the command.
+                if (e is TakeFailedException || (e is HttpStatusException && e.isBusy)) throw e
                 // Refused: fall back to the two-stage press for this session.
                 oneShotRefused = true
+            } finally {
                 withContext(NonCancellable) { runCatching { press("2nd1strelease") } }
             }
+            if (!oneShotRefused) return@with
         }
-        val focused = runCatching { press("1stpush") }.isSuccess
-        delay(if (focused) 1_000 else 300)
         try {
+            val focused = try {
+                press("1stpush")
+                true
+            } catch (e: OpcException) {
+                if (e is HttpStatusException && e.isBusy) throw e
+                false
+            }
+            delay(if (focused) 1_000 else 300)
             press("2ndpush")
             delay(500)
         } finally {
@@ -361,7 +375,12 @@ class OpcCamera private constructor(
      */
     suspend fun liveView(onFrame: suspend (ByteArray) -> Unit) {
         if (!profile.remote) throw UnsupportedException("liveview")
-        gate.with(CamMode.REC) { streamLiveView(onFrame) }
+        liveViewWanted.incrementAndGet()
+        try {
+            gate.with(CamMode.REC) { streamLiveView(onFrame) }
+        } finally {
+            liveViewWanted.decrementAndGet()
+        }
     }
 
     private suspend fun streamLiveView(onFrame: suspend (ByteArray) -> Unit) {

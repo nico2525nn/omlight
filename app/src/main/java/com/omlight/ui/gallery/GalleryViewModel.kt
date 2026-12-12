@@ -198,8 +198,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     ?: cam?.let { c -> thumbPermits.withPermit { c.thumbnail(e.path) } }
                         ?.also { thumbStore.put(e.path, e.sizeBytes, it) }
                     ?: return@launch
-                learnAspect(e.path, aspectOf(t))
-                thumbs[e.path] = t
+                val aspect = aspectOf(t)
+                // Snapshot state is mutated on Main only (refresh prunes it there).
+                withContext(Dispatchers.Main) {
+                    learnAspect(e.path, aspect)
+                    thumbs[e.path] = t
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
