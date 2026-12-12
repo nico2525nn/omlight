@@ -4,9 +4,14 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One original-file download. Identity = camera path + size + DCF time. */
+/**
+ * One original-file download. Saved-ness is keyed on camera path + size
+ * ([key]): [takenAt] is derived in the phone's time zone, so it changes
+ * when the phone travels and can't be part of the identity.
+ */
 data class DlItem(val path: String, val sizeBytes: Long, val takenAt: Long = 0L) {
     val name: String get() = path.substringAfterLast('/')
+    val key: String get() = "$path|$sizeBytes"
 }
 
 /**
@@ -19,27 +24,38 @@ data class DlItem(val path: String, val sizeBytes: Long, val takenAt: Long = 0L)
  */
 class TransferStore(ctx: Context) {
 
+    // Separate files: SharedPreferences rewrites a whole file per write, and
+    // the queue is committed on every step while the history is large.
     private val prefs = ctx.applicationContext.getSharedPreferences("transfer", Context.MODE_PRIVATE)
+    private val historyPrefs = ctx.applicationContext.getSharedPreferences("transfer_history", Context.MODE_PRIVATE)
+
+    init {
+        // v1.0.0 kept the history next to the queue: move it once.
+        prefs.getString(KEY_DONE, null)?.let { old ->
+            if (!historyPrefs.contains(KEY_DONE)) historyPrefs.edit().putString(KEY_DONE, old).commit()
+            prefs.edit().remove(KEY_DONE).commit()
+        }
+    }
 
     private data class Done(val item: DlItem, val savedAt: Long)
 
     // Parsed once; isDone() is called per item while filtering big selections
     // (on the main thread), so it must be a set lookup, not a JSON parse.
     private var doneList: List<Done>? = null
-    private var doneSet: Set<DlItem> = emptySet()
+    private var doneKeys: Set<String> = emptySet()
 
     private fun done(): List<Done> = doneList ?: loadDone().also(::cache)
 
     private fun cache(list: List<Done>) {
         doneList = list
-        doneSet = list.mapTo(HashSet()) { it.item }
+        doneKeys = list.mapTo(HashSet()) { it.item.key }
     }
 
     @Synchronized
     fun isDone(item: DlItem): Boolean {
         if (item.sizeBytes <= 0) return false
         done()
-        return item in doneSet
+        return item.key in doneKeys
     }
 
     @Synchronized
@@ -69,7 +85,7 @@ class TransferStore(ctx: Context) {
     @Synchronized
     fun clearHistory() {
         cache(emptyList())
-        prefs.edit().remove(KEY_DONE).apply()
+        historyPrefs.edit().remove(KEY_DONE).apply()
     }
 
     @Synchronized
@@ -81,13 +97,13 @@ class TransferStore(ctx: Context) {
     @Synchronized
     fun loadQueue(): List<DlItem> = parse(prefs.getString(KEY_QUEUE, null)) { fromJson(it) }
 
-    private fun loadDone(): List<Done> = parse(prefs.getString(KEY_DONE, null)) {
+    private fun loadDone(): List<Done> = parse(historyPrefs.getString(KEY_DONE, null)) {
         Done(fromJson(it), it.optLong("saved", System.currentTimeMillis()))
     }
 
     private fun saveDone(list: List<Done>) {
         val a = JSONArray(list.map { toJson(it.item).put("saved", it.savedAt) })
-        prefs.edit().putString(KEY_DONE, a.toString()).apply()
+        historyPrefs.edit().putString(KEY_DONE, a.toString()).apply()
     }
 
     private fun toJson(i: DlItem) = JSONObject().put("p", i.path).put("s", i.sizeBytes).put("t", i.takenAt)

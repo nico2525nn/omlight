@@ -219,7 +219,7 @@ private fun Grid(vm: GalleryViewModel, transfer: TransferState, selection: Selec
                             for (cell in row.cells) {
                                 val e = byPath[cell.key] ?: continue
                                 key(e.path) {
-                                LaunchedEffect(e.path) { vm.needThumb(e) }
+                                LaunchedEffect(e.path) { vm.loadThumb(e) }
                                 Cell(
                                     entry = e,
                                     vm = vm,

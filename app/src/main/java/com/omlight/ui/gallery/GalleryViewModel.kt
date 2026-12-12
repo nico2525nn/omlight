@@ -188,29 +188,31 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Memory -> disk -> camera, deduplicated, at most 3 camera requests at once. */
-    fun needThumb(e: CamEntry) {
+    /**
+     * Memory -> disk -> camera, deduplicated, at most 3 camera requests at
+     * once. Runs in the cell's scope (call from the main thread): a cell
+     * scrolled away cancels its request, so the visible ones aren't stuck
+     * behind hundreds that a fast fling queued.
+     */
+    suspend fun loadThumb(e: CamEntry) {
         if (thumbs.containsKey(e.path) || !inFlight.add(e.path)) return
         val cam = camera
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
+        try {
+            val (t, aspect) = withContext(Dispatchers.IO) {
                 val t = thumbStore.get(e.path, e.sizeBytes)
                     ?: cam?.let { c -> thumbPermits.withPermit { c.thumbnail(e.path) } }
                         ?.also { thumbStore.put(e.path, e.sizeBytes, it) }
-                    ?: return@launch
-                val aspect = aspectOf(t)
-                // Snapshot state is mutated on Main only (refresh prunes it there).
-                withContext(Dispatchers.Main) {
-                    learnAspect(e.path, aspect)
-                    thumbs[e.path] = t
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                cam?.let { CameraSession.report(it, ex) }
-            } finally {
-                inFlight.remove(e.path)
-            }
+                t?.let { it to aspectOf(it) }
+            } ?: return
+            // Snapshot state is mutated on Main only (refresh prunes it there).
+            learnAspect(e.path, aspect)
+            thumbs[e.path] = t
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            cam?.let { CameraSession.report(it, ex) }
+        } finally {
+            inFlight.remove(e.path)
         }
     }
 

@@ -21,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -41,6 +42,8 @@ class OpcCamera private constructor(
 
     /** The body rejected the one-shot shutter pair once; use two-stage from now on. */
     @Volatile private var oneShotRefused = false
+
+    @Volatile private var streamJob: Job? = null
 
     /** Liveview requested (possibly still waiting for REC or starting). */
     private val liveViewWanted = java.util.concurrent.atomic.AtomicInteger()
@@ -383,8 +386,17 @@ class OpcCamera private constructor(
         }
     }
 
+    /** Stop a running liveview stream (and its `stopliveview`), bounded. */
+    suspend fun stopLiveView() {
+        val job = streamJob ?: return
+        job.cancel()
+        withTimeoutOrNull(3_000) { job.join() }
+    }
+
     private suspend fun streamLiveView(onFrame: suspend (ByteArray) -> Unit) {
         withContext(Dispatchers.IO) {
+            val me = coroutineContext.job
+            streamJob = me
             val sock = DatagramSocket(null)
             val closer = coroutineContext.job.invokeOnCompletion { runCatching { sock.close() } }
             try {
@@ -418,6 +430,7 @@ class OpcCamera private constructor(
                     }
                 }
             } finally {
+                if (streamJob === me) streamJob = null
                 closer.dispose()
                 runCatching { sock.close() }
                 _liveView.value = false

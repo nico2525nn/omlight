@@ -145,7 +145,7 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
 
     /** Keyed by full identity: two DCF folders can hold same-named files. */
     fun stagingFile(item: DlItem): File {
-        val id = "${item.path}|${item.sizeBytes}|${item.takenAt}"
+        val id = "${item.path}|${item.sizeBytes}"
         val h = MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
             .take(16).joinToString("") { "%02x".format(it) }
         return File(cacheDir, "dl_$h.tmp")

@@ -69,6 +69,9 @@ object Transfers {
      */
     private val workerLock = Mutex()
 
+    /** Consecutive link-loss parks per item (in memory). */
+    private val parkStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     /** Bumped by [discard] so a worker still finishing can't touch the new state. */
     @Volatile
     private var generation = 0
@@ -187,10 +190,21 @@ object Transfers {
             // Discarded meanwhile: the queue was reset, don't write into it.
             if (gen != generation) return@withContext
             when (outcome) {
-                Outcome.Done -> finish(item, ok = true)
+                Outcome.Done -> {
+                    parkStrikes.remove(item.key)
+                    finish(item, ok = true)
+                }
                 Outcome.Failed -> finish(item, ok = false)
                 Outcome.Requeue -> requeueActive()
                 Outcome.Park -> {
+                    // The same file losing the link again and again (e.g. one
+                    // the camera can't send) must not block the whole queue.
+                    if (parkStrikes.merge(item.key, 1, Int::plus)!! >= MAX_PARK_STRIKES) {
+                        parkStrikes.remove(item.key)
+                        _state.update { it.copy(failed = it.failed + item) }
+                        finish(item, ok = false)
+                        continue
+                    }
                     requeueActive()
                     _state.update { it.copy(phase = TransferPhase.PARKED, parkReason = ParkReason.LINK_LOST) }
                     return@withContext
@@ -321,5 +335,6 @@ object Transfers {
     }
 
     private const val MAX_LINK_RETRIES = 3
+    private const val MAX_PARK_STRIKES = 3
     private const val MAX_PAUSE_MS = 10 * 60_000L
 }

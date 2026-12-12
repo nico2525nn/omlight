@@ -3,4 +3,5 @@
     <!-- Transfer history/queue are device-local camera state; stale paths
          from another phone would cause phantom skips. -->
     <exclude domain="sharedpref" path="transfer.xml" />
+    <exclude domain="sharedpref" path="transfer_history.xml" />
 </full-backup-content>

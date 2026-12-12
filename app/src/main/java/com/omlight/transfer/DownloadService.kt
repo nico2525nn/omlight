@@ -172,9 +172,16 @@ class DownloadService : LifecycleService() {
                 }
         }
         runCatching {
+            // HIGH_PERF does nothing from Android 14 on; LOW_LATENCY (10+)
+            // keeps Wi-Fi power save off at least while the app is visible.
             @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= 34) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
             wifiLock = applicationContext.getSystemService(WifiManager::class.java)
-                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "omlight:transfer")
+                .createWifiLock(mode, "omlight:transfer")
                 .apply {
                     setReferenceCounted(false)
                     acquire()

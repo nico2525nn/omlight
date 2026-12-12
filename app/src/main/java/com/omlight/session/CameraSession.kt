@@ -252,6 +252,9 @@ object CameraSession {
         keepAliveJob = null
         withContext(NonCancellable) {
             if (cam != null) {
+                // A liveview holds REC: stop it first, or idle() just waits
+                // out its timeout and the body stays in REC.
+                if (graceful) cam.stopLiveView()
                 if (graceful) cam.idle()
                 runCatching { cam.close() }
             }
