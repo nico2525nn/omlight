@@ -1,36 +1,22 @@
-# Gradle / Android
+# Build
 .gradle/
+.kotlin/
 build/
-*/build/
 local.properties
-*.iml
 .idea/
-!idea/codeStyles/
+*.iml
 captures/
-.externalNativeBuild/
-.cxx/
 *.hprof
-*.keystore
-*.jks
-
-# Python
 __pycache__/
-*.py[cod]
-.venv/
 
-# OS
-.DS_Store
-Thumbs.db
-
-# APK outputs (build artifacts; release APK attached per-release instead)
+# Release artifacts (APKs are attached to GitHub releases)
 *.apk
 *.aab
 
-# Release signing (never commit)
-release.keystore
+# Signing (never commit)
 keystore.properties
 *.keystore
 *.jks
 
-# Original vendor APK (not part of this clean-room project)
-com.omdigitalsolutions.oishare_v157.apk
+# Local research notes
+/notes/
