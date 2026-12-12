@@ -71,6 +71,7 @@ import com.omlight.opc.OpcCamera
 import com.omlight.transfer.TransferPhase
 import com.omlight.transfer.Transfers
 import com.omlight.ui.common.rememberJpeg
+import com.omlight.ui.common.rememberLiveFrame
 
 /** Quick properties shown under the liveview. */
 private val QUICK_PROPS = listOf("expcomp" to "露出", "isospeedvalue" to "ISO", "wbvalue" to "WB")
@@ -156,7 +157,7 @@ fun ShootScreen(vm: ShootViewModel, onOpenLast: () -> Unit) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Liveview(vm: ShootViewModel) {
-    val img = rememberJpeg(null, vm.frame, degrees = 0, maxEdge = 1280)
+    val img = rememberLiveFrame(vm.frame)
     val aspect = img?.let { it.width.toFloat() / it.height } ?: (4f / 3f)
     BoxWithConstraints(
         Modifier.fillMaxWidth().aspectRatio(aspect)

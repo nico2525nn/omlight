@@ -8,6 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
 /** One-line user messages (snackbar) from any view model. */
@@ -131,6 +134,23 @@ fun rememberJpeg(key: String?, jpeg: ByteArray?, degrees: Int = -1, maxEdge: Int
     val state = remember(key, jpeg) { mutableStateOf(key?.let { Images.cached(it, maxEdge) }) }
     LaunchedEffect(key, jpeg) {
         if (jpeg != null && state.value == null) state.value = Images.decode(key, jpeg, degrees, maxEdge)
+    }
+    return state.value
+}
+
+/**
+ * Decoded liveview frame. Unlike [rememberJpeg] the previous frame stays
+ * on screen while the next one decodes (no flash of the placeholder at
+ * 30 fps), and frames that arrive during a decode are skipped, not queued.
+ */
+@Composable
+fun rememberLiveFrame(jpeg: ByteArray?, maxEdge: Int = 1280): ImageBitmap? {
+    val state = remember { mutableStateOf<ImageBitmap?>(null) }
+    val latest = rememberUpdatedState(jpeg)
+    LaunchedEffect(Unit) {
+        snapshotFlow { latest.value }.conflate().collect { bytes ->
+            state.value = if (bytes == null) null else Images.decode(null, bytes, 0, maxEdge) ?: state.value
+        }
     }
     return state.value
 }

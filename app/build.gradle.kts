@@ -60,11 +60,13 @@ android {
             // Keep debug fast; no minification.
             // Emulator + mockcam: host 10.0.2.2, port 8080.
             // Real camera: 192.168.0.10:80 (release default below).
-            buildConfigField("String", "CAM_HOST", "\"10.0.2.2\"")
-            buildConfigField("int", "CAM_PORT", "8080")
+            // `-PrealCam` builds a debug APK for a phone on the real camera.
+            val realCam = project.hasProperty("realCam")
+            buildConfigField("String", "CAM_HOST", if (realCam) "\"192.168.0.10\"" else "\"10.0.2.2\"")
+            buildConfigField("int", "CAM_PORT", if (realCam) "80" else "8080")
             // Fixed liveview UDP port so the emulator can forward it
             // (`adb emu redir add udp:5600:5600`). 0 = ephemeral.
-            buildConfigField("int", "LIVEVIEW_PORT", "5600")
+            buildConfigField("int", "LIVEVIEW_PORT", if (realCam) "0" else "5600")
         }
     }
     // Release talks to the real camera AP.
