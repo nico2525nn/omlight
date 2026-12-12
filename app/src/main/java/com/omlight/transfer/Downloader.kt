@@ -37,6 +37,8 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
     suspend fun download(cam: OpcCamera, item: DlItem, onSaved: () -> Unit, onProgress: (Progress) -> Unit) =
         withContext(Dispatchers.IO) {
             val tmp = stagingFile(item)
+            // v1.0.0 named staging files with takenAt too: keep their bytes.
+            if (!tmp.exists()) legacyStagingFile(item).takeIf { it.exists() }?.renameTo(tmp)
             if (item.sizeBytes > 0 && tmp.length() > item.sizeBytes) tmp.delete()
             if (!(item.sizeBytes > 0 && tmp.length() == item.sizeBytes && headOk(tmp, item))) {
                 fetch(cam, item, tmp, onProgress)
@@ -144,8 +146,11 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
         !FileSniff.looksLikeError(head) && FileSniff.matches(item.path, head)
 
     /** Keyed by full identity: two DCF folders can hold same-named files. */
-    fun stagingFile(item: DlItem): File {
-        val id = "${item.path}|${item.sizeBytes}"
+    fun stagingFile(item: DlItem): File = staging("${item.path}|${item.sizeBytes}")
+
+    private fun legacyStagingFile(item: DlItem): File = staging("${item.path}|${item.sizeBytes}|${item.takenAt}")
+
+    private fun staging(id: String): File {
         val h = MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
             .take(16).joinToString("") { "%02x".format(it) }
         return File(cacheDir, "dl_$h.tmp")

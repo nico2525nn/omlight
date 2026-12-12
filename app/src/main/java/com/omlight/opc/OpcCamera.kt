@@ -21,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -44,6 +45,7 @@ class OpcCamera private constructor(
     @Volatile private var oneShotRefused = false
 
     @Volatile private var streamJob: Job? = null
+    @Volatile private var closing = false
 
     /** Liveview requested (possibly still waiting for REC or starting). */
     private val liveViewWanted = java.util.concurrent.atomic.AtomicInteger()
@@ -378,16 +380,24 @@ class OpcCamera private constructor(
      */
     suspend fun liveView(onFrame: suspend (ByteArray) -> Unit) {
         if (!profile.remote) throw UnsupportedException("liveview")
+        if (closing) throw CancellationException("camera closing")
         liveViewWanted.incrementAndGet()
         try {
-            gate.with(CamMode.REC) { streamLiveView(onFrame) }
+            gate.with(CamMode.REC) {
+                if (closing) throw CancellationException("camera closing")
+                streamLiveView(onFrame)
+            }
         } finally {
             liveViewWanted.decrementAndGet()
         }
     }
 
-    /** Stop a running liveview stream (and its `stopliveview`), bounded. */
-    suspend fun stopLiveView() {
+    /**
+     * Before teardown: stop a running liveview stream (and its
+     * `stopliveview`), bounded, and refuse any that would start after.
+     */
+    suspend fun shutdownLiveView() {
+        closing = true
         val job = streamJob ?: return
         job.cancel()
         withTimeoutOrNull(3_000) { job.join() }

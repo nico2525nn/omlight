@@ -226,6 +226,16 @@ class OpcCameraTest {
     }
 
     @Test
+    fun liveviewRefusedOnceShutdownStarted() = runBlocking {
+        val cam = connect()
+        cam.shutdownLiveView()
+        log.clear()
+        val r = runCatching { cam.liveView { } }
+        assertTrue(r.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertTrue("no REC switch or stream start after shutdown", log.isEmpty())
+    }
+
+    @Test
     fun recSwitchCarriesLiveviewSize() = runBlocking {
         val cam = connect()
         log.clear()

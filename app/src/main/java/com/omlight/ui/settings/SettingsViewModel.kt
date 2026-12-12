@@ -49,7 +49,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         Transfers.parkIfPending(getApplication())
         viewModelScope.launch {
             cam.powerOff()
-            CameraSession.disconnect()
+            CameraSession.disconnect(graceful = false)
             Messages.show("カメラの電源を切りました")
         }
     }

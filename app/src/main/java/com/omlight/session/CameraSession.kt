@@ -165,12 +165,15 @@ object CameraSession {
         }
     }
 
-    /** Drop the camera now (user pressed disconnect, or nobody needs it). */
-    suspend fun disconnect() {
+    /**
+     * Drop the camera now (user pressed disconnect, or nobody needs it).
+     * Not [graceful] after a power-off: nobody is left to answer.
+     */
+    suspend fun disconnect(graceful: Boolean = true) {
         // A reconnect in progress must not outlive the user's "disconnect".
         recoverJob?.cancel()
         connectLock.withLock {
-            teardown(camera, graceful = true)
+            teardown(camera, graceful)
             creds = null
             _state.value = SessionState.Idle
         }
@@ -254,7 +257,7 @@ object CameraSession {
             if (cam != null) {
                 // A liveview holds REC: stop it first, or idle() just waits
                 // out its timeout and the body stays in REC.
-                if (graceful) cam.stopLiveView()
+                if (graceful) cam.shutdownLiveView()
                 if (graceful) cam.idle()
                 runCatching { cam.close() }
             }

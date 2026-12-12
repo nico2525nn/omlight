@@ -22,7 +22,6 @@ import com.omlight.transfer.DlItem
 import com.omlight.transfer.Transfers
 import com.omlight.ui.common.Messages
 import com.omlight.ui.common.startOfDay
-import java.util.Collections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,7 +83,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private val thumbStore = ThumbStore(app)
-    private val inFlight = Collections.synchronizedSet(HashSet<String>())
+    /** Thumbnail fetches in progress (touched on Main only). */
+    private val inFlight = HashMap<String, Job>()
     private val thumbPermits = Semaphore(3)
     private val previews = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?) = size > 10
@@ -195,7 +195,15 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
      * behind hundreds that a fast fling queued.
      */
     suspend fun loadThumb(e: CamEntry) {
-        if (thumbs.containsKey(e.path) || !inFlight.add(e.path)) return
+        // A fetch already running (maybe for a cell that was just disposed
+        // and is finishing its last read): wait for it, then look again.
+        while (true) {
+            if (thumbs.containsKey(e.path)) return
+            val running = inFlight[e.path] ?: break
+            running.join()
+        }
+        val done = Job()
+        inFlight[e.path] = done
         val cam = camera
         try {
             val (t, aspect) = withContext(Dispatchers.IO) {
@@ -213,6 +221,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             cam?.let { CameraSession.report(it, ex) }
         } finally {
             inFlight.remove(e.path)
+            done.complete()
         }
     }
 

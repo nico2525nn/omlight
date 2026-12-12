@@ -103,7 +103,9 @@ class TransferStore(ctx: Context) {
 
     private fun saveDone(list: List<Done>) {
         val a = JSONArray(list.map { toJson(it.item).put("saved", it.savedAt) })
-        historyPrefs.edit().putString(KEY_DONE, a.toString()).apply()
+        // commit(): the file must be on record before the queue (another
+        // file now) forgets it, or a kill in between saves it twice later.
+        historyPrefs.edit().putString(KEY_DONE, a.toString()).commit()
     }
 
     private fun toJson(i: DlItem) = JSONObject().put("p", i.path).put("s", i.sizeBytes).put("t", i.takenAt)

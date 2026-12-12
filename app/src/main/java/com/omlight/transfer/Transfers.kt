@@ -69,8 +69,7 @@ object Transfers {
      */
     private val workerLock = Mutex()
 
-    /** Consecutive link-loss parks per item (in memory). */
-    private val parkStrikes = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val parkStrikes = ParkStrikes(MAX_PARK_STRIKES)
 
     /** Bumped by [discard] so a worker still finishing can't touch the new state. */
     @Volatile
@@ -152,6 +151,7 @@ object Transfers {
     /** Forget queued and failed work. */
     fun discard(ctx: Context) {
         generation++
+        parkStrikes.clearAll()
         DownloadService.stop(ctx)
         _state.value = TransferState(done = _state.value.done)
         store.saveQueue(emptyList())
@@ -191,16 +191,19 @@ object Transfers {
             if (gen != generation) return@withContext
             when (outcome) {
                 Outcome.Done -> {
-                    parkStrikes.remove(item.key)
+                    parkStrikes.clear(item.key)
                     finish(item, ok = true)
                 }
-                Outcome.Failed -> finish(item, ok = false)
+                Outcome.Failed -> {
+                    parkStrikes.clear(item.key)
+                    finish(item, ok = false)
+                }
                 Outcome.Requeue -> requeueActive()
-                Outcome.Park -> {
-                    // The same file losing the link again and again (e.g. one
-                    // the camera can't send) must not block the whole queue.
-                    if (parkStrikes.merge(item.key, 1, Int::plus)!! >= MAX_PARK_STRIKES) {
-                        parkStrikes.remove(item.key)
+                Outcome.LinkLost, Outcome.NoCamera -> {
+                    // The same file losing the link mid-transfer again and
+                    // again (e.g. one the camera can't send) must not block
+                    // the queue. "No camera at all" says nothing about the file.
+                    if (outcome == Outcome.LinkLost && parkStrikes.strike(item.key)) {
                         _state.update { it.copy(failed = it.failed + item) }
                         finish(item, ok = false)
                         continue
@@ -215,7 +218,7 @@ object Transfers {
         journal()
     }
 
-    private enum class Outcome { Done, Failed, Requeue, Park }
+    private enum class Outcome { Done, Failed, Requeue, LinkLost, NoCamera }
 
     /**
      * Download with recovery: link failures wait for the session to
@@ -230,7 +233,7 @@ object Transfers {
                 // Never connect on our own: an idle session means the user
                 // disconnected (or nothing is reachable) -> park.
                 CameraSession.await(connectIfIdle = false)
-            } ?: return Outcome.Park
+            } ?: return Outcome.NoCamera
             // A camera in REC/SHUTTER (shooting) holds the mode: say so.
             if (cam.gate.mode.value.let { it != null && it != CamMode.PLAY }) setPhase(TransferPhase.WAITING)
             try {
@@ -272,7 +275,7 @@ object Transfers {
                     return Outcome.Failed
                 }
                 CameraSession.report(cam, e)
-                if (++linkErrors > MAX_LINK_RETRIES) return Outcome.Park
+                if (++linkErrors > MAX_LINK_RETRIES) return Outcome.LinkLost
                 setPhase(TransferPhase.WAITING)
                 kotlinx.coroutines.delay(1_000L * linkErrors)
             }
