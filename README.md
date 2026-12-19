@@ -23,3 +23,17 @@ E-M5 Mark II で実機確認済み。ほかの OM-D / PEN / OM SYSTEM 機も同�
 python3 tools/mockcam.py --port 8080   # エミュレータ用の偽カメラ
 python3 tools/camprobe.py              # 実機の応答を収集（カメラ Wi-Fi 上で実行）
 ```
+
+## 動作環境・ビルド要件
+
+- Android 8.0（API 26）以上。target/compileSdk 36
+- JDK 17、Android Gradle Plugin 8.13.2、Kotlin 2.2.10、Gradle 8.14.3（wrapper同梱）
+
+## 権限
+
+カメラWi-Fiへの接続と転送のために以下を使います。
+
+- 位置情報・付近のWi-Fiデバイス：カメラのWi-Fiアクセスポイントへの接続（Androidの仕様上必要。位置情報の収集には使いません）
+- カメラ：接続用QRコードの読み取り
+- 通知・フォアグラウンドサービス：バックグラウンド転送の継続と進捗表示
+- ネットワーク状態の変更・WakeLock：カメラ通信のルーティング維持と転送中のスリープ防止
