@@ -1,11 +1,11 @@
 package com.omlight.transfer
 
-import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.content.edit
 import com.omlight.opc.Diag
 import com.omlight.opc.tolerate
 import org.json.JSONArray
@@ -104,7 +104,6 @@ class SqliteTransferJournal(
     }
 
     /** Move the v1.0.x SharedPreferences JSON into the tables, once. */
-    @SuppressLint("ApplySharedPref") // one-time, before anything reads the tables
     private fun importLegacy() {
         val queuePrefs = ctx.getSharedPreferences(legacyQueuePrefs, Context.MODE_PRIVATE)
         val historyPrefs = ctx.getSharedPreferences(legacyHistoryPrefs, Context.MODE_PRIVATE)
@@ -122,8 +121,8 @@ class SqliteTransferJournal(
                 queue.forEachIndexed { pos, item -> db.insert(T_QUEUE, null, row(item).apply { put("pos", pos) }) }
             }
         }
-        historyPrefs.edit().remove(LEGACY_DONE).commit()
-        queuePrefs.edit().remove(LEGACY_DONE).remove(LEGACY_QUEUE).commit()
+        historyPrefs.edit(commit = true) { remove(LEGACY_DONE) }
+        queuePrefs.edit(commit = true) { remove(LEGACY_DONE).remove(LEGACY_QUEUE) }
     }
 
     /**
@@ -131,14 +130,13 @@ class SqliteTransferJournal(
      * unreadable document is reported and its raw text kept under
      * `<key>_corrupt` before the key is removed.
      */
-    @SuppressLint("ApplySharedPref") // the raw text must be safe before the key goes
     private fun <T> legacyList(prefs: SharedPreferences, key: String, f: (JSONObject) -> T): List<T> {
         val raw = prefs.getString(key, null) ?: return emptyList()
         val a = try {
             JSONArray(raw)
         } catch (e: Exception) {
             Diag.warn("transfer journal: legacy $key unreadable, kept as ${key}_corrupt", e)
-            prefs.edit().putString("${key}_corrupt", raw).commit()
+            prefs.edit(commit = true) { putString("${key}_corrupt", raw) }
             return emptyList()
         }
         val out = ArrayList<T>(a.length())

@@ -9,11 +9,13 @@ import androidx.lifecycle.viewModelScope
 import com.omlight.session.CameraSession
 import com.omlight.transfer.Transfers
 import com.omlight.ui.common.Messages
-import com.omlight.ui.common.launchCameraAction
+import com.omlight.ui.common.cameraActions
 import kotlinx.coroutines.launch
 
 /** Camera sheet: card status, slot, power. Loaded when the sheet opens. */
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val actions = cameraActions(viewModelScope)
 
     var freeBytes by mutableStateOf<Long?>(null)
         private set
@@ -31,7 +33,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun switchSlot() {
         val cam = CameraSession.camera ?: return
         val next = if (slot == 1) 2 else 1
-        viewModelScope.launchCameraAction(cam, "スロットを切り替えられませんでした") {
+        actions.launch(cam, "スロットを切り替えられませんでした") {
             cam.setPlaySlot(next)
             slot = next
             CameraSession.notifyLibraryChanged()
@@ -40,9 +42,9 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun powerOff() {
         val cam = CameraSession.camera ?: return
-        Transfers.parkIfPending(getApplication())
+        Transfers.parkIfPending()
         // Refused: the camera is still on and connected; nothing else changes.
-        viewModelScope.launchCameraAction(cam, "カメラの電源を切れませんでした") {
+        actions.launch(cam, "カメラの電源を切れませんでした") {
             cam.powerOff()
             CameraSession.disconnect(graceful = false)
             Messages.show("カメラの電源を切りました")

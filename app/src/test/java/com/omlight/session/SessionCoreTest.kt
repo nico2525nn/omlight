@@ -1,12 +1,6 @@
 package com.omlight.session
 
-import com.omlight.opc.CameraInfo
-import com.omlight.opc.CameraProfile
-import com.omlight.opc.Capabilities
-import com.omlight.opc.ConnectMode
-import com.omlight.opc.OpcCamera
 import com.omlight.opc.OpcException
-import com.omlight.opc.OpcHttp
 import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -23,7 +17,14 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionCoreTest {
 
-    private class FakeLink(override val camera: OpcCamera) : SessionLink {
+    /** The core never looks inside a camera: any object will do. */
+    private class FakeCamera
+
+    private class FakeLink(override val needsKeepAlive: Boolean) : SessionLink<FakeCamera> {
+        override val camera = FakeCamera()
+        override val model = "E-M5MarkII"
+        var keptAlive = 0
+        override suspend fun keepAlive() { keptAlive++ }
         var answers = true
         var closed: Boolean? = null // graceful flag once closed
         var lost: (() -> Unit)? = null
@@ -33,17 +34,18 @@ class SessionCoreTest {
     }
 
     /** Hands out fresh links; [failNext] opens throw first. */
-    private class FakeConnector : SessionConnector {
+    private class FakeConnector : SessionConnector<FakeCamera> {
+        var needsKeepAlive = false
         val links = ArrayList<FakeLink>()
         var failNext = 0
         var opens = 0
-        override suspend fun open(ap: ApCredentials?): SessionLink {
+        override suspend fun open(ap: ApCredentials?): SessionLink<FakeCamera> {
             opens++
             if (failNext > 0) {
                 failNext--
                 throw ConnectFailure(Problem.NOT_FOUND)
             }
-            return FakeLink(camera()).also { links += it }
+            return FakeLink(needsKeepAlive).also { links += it }
         }
     }
 
@@ -159,17 +161,26 @@ class SessionCoreTest {
         assertEquals(0, connector.opens)
     }
 
+    @Test
+    fun keepAliveRunsOnlyWhileConnectedAndOnlyIfNeeded() = runTest {
+        connector.needsKeepAlive = true
+        val core = core()
+        core.connect()
+        advanceTimeBy(2 * 300_000 + 1)
+        assertEquals(2, connector.links[0].keptAlive)
+        core.disconnect()
+        advanceTimeBy(2 * 300_000)
+        assertEquals("stops with the connection", 2, connector.links[0].keptAlive)
+
+        connector.needsKeepAlive = false
+        core.connect()
+        advanceTimeBy(2 * 300_000)
+        assertEquals(0, connector.links[1].keptAlive)
+    }
+
     /** advanceUntilIdle() skips backgroundScope work: move the clock instead. */
     private fun TestScope.settle() {
         advanceTimeBy(60_000)
         runCurrent()
-    }
-
-    companion object {
-        /** A camera object without a handshake; never touches the network here. */
-        fun camera(): OpcCamera = OpcCamera(
-            OpcHttp("127.0.0.1", 9),
-            CameraProfile.resolve(ConnectMode.PRIVATE, CameraInfo("E-M5MarkII"), Capabilities()),
-        )
     }
 }

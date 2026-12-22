@@ -67,7 +67,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.omlight.opc.CamProp
 import com.omlight.opc.CameraProfile
-import com.omlight.opc.OpcCamera
+import com.omlight.opc.ZoomDir
 import com.omlight.transfer.TransferPhase
 import com.omlight.transfer.Transfers
 import com.omlight.ui.common.rememberJpeg
@@ -94,7 +94,7 @@ fun ShootScreen(vm: ShootViewModel, onOpenLast: () -> Unit) {
         Liveview(vm)
         Spacer(Modifier.height(16.dp))
         // Quick settings the body exposes: current values; tap to pick.
-        val quick = QUICK_PROPS.mapNotNull { (name, label) -> vm.props.firstOrNull { it.name == name }?.let { Triple(name, label, it) } }
+        val quick = QUICK_PROPS.mapNotNull { (name, label) -> vm.controls.props.firstOrNull { it.name == name }?.let { Triple(name, label, it) } }
         if (quick.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((name, label, p) in quick) {
@@ -109,15 +109,15 @@ fun ShootScreen(vm: ShootViewModel, onOpenLast: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LastShot(vm.lastShot, onOpenLast)
-            ShutterButton(busy = vm.busy || vm.intervalLeft > 0, onClick = { vm.shoot() })
+            LastShot(vm.stills.lastShot, onOpenLast)
+            ShutterButton(busy = vm.stills.busy || vm.stills.intervalLeft > 0, onClick = { vm.shoot() })
             FilledTonalIconToggleButton(
-                checked = vm.recording,
+                checked = vm.controls.recording,
                 onCheckedChange = { vm.toggleMovie() },
                 modifier = Modifier.size(64.dp),
                 shapes = IconButtonDefaults.toggleableShapes(),
             ) {
-                Icon(if (vm.recording) Icons.Filled.Stop else Icons.Outlined.Videocam, if (vm.recording) "録画停止" else "録画")
+                Icon(if (vm.controls.recording) Icons.Filled.Stop else Icons.Outlined.Videocam, if (vm.controls.recording) "録画停止" else "録画")
             }
         }
         Spacer(Modifier.height(20.dp))
@@ -128,26 +128,26 @@ fun ShootScreen(vm: ShootViewModel, onOpenLast: () -> Unit) {
         ) {
             if (profile?.zoom == true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ZoomButton("W", OpcCamera.ZoomDir.WIDE, vm)
-                    ZoomButton("T", OpcCamera.ZoomDir.TELE, vm)
+                    ZoomButton("W", ZoomDir.WIDE, vm)
+                    ZoomButton("T", ZoomDir.TELE, vm)
                 }
             } else {
                 Spacer(Modifier)
             }
             FilledTonalIconToggleButton(
-                checked = vm.selfTimer || vm.intervalLeft > 0,
+                checked = vm.controls.selfTimer || vm.stills.intervalLeft > 0,
                 onCheckedChange = { timerSheet = true },
                 shapes = IconButtonDefaults.toggleableShapes(),
             ) { Icon(Icons.Outlined.Timer, "タイマー") }
         }
-        if (vm.intervalLeft > 0) {
+        if (vm.stills.intervalLeft > 0) {
             Spacer(Modifier.height(12.dp))
-            Text("インターバル撮影中 ・ 残り ${vm.intervalLeft} 枚", style = MaterialTheme.typography.bodyMedium)
+            Text("インターバル撮影中 ・ 残り ${vm.stills.intervalLeft} 枚", style = MaterialTheme.typography.bodyMedium)
         }
     }
 
     propSheet?.let { name ->
-        vm.props.firstOrNull { it.name == name }?.let { p ->
+        vm.controls.props.firstOrNull { it.name == name }?.let { p ->
             PropSheet(QUICK_PROPS.first { it.first == name }.second, p, onPick = { vm.setProp(name, it) }, onDismiss = { propSheet = null })
         }
     }
@@ -157,17 +157,17 @@ fun ShootScreen(vm: ShootViewModel, onOpenLast: () -> Unit) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Liveview(vm: ShootViewModel) {
-    val img = rememberLiveFrame(vm.frame)
+    val img = rememberLiveFrame(vm.live.frame)
     val aspect = img?.let { it.width.toFloat() / it.height } ?: (4f / 3f)
     BoxWithConstraints(
         Modifier.fillMaxWidth().aspectRatio(aspect)
             .clip(RoundedCornerShape(24.dp))
             .background(Color.Black)
-            .pointerInput(vm.liveOn, vm.liveFailed) {
+            .pointerInput(vm.live.on, vm.live.failed) {
                 detectTapGestures { p ->
                     when {
-                        vm.liveOn -> vm.tapLiveview(p.x / size.width, p.y / size.height)
-                        vm.liveFailed -> vm.retryLive()
+                        vm.live.on -> vm.tapLiveview(p.x / size.width, p.y / size.height)
+                        vm.live.failed -> vm.retryLive()
                     }
                 }
             },
@@ -175,7 +175,7 @@ private fun Liveview(vm: ShootViewModel) {
     ) {
         if (img != null) {
             Image(img, "ライブビュー", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        } else if (vm.liveFailed) {
+        } else if (vm.live.failed) {
             Text("ライブビューを受信できません\nタップで再試行", color = Color.White, textAlign = TextAlign.Center)
         } else {
             // The camera serves one mode at a time: a file being saved
@@ -195,8 +195,8 @@ private fun Liveview(vm: ShootViewModel) {
                 }
             }
         }
-        vm.afPoint?.let { (fx, fy) -> AfMark(fx, fy, maxWidth, maxHeight) }
-        if (vm.recording) {
+        vm.controls.afPoint?.let { (fx, fy) -> AfMark(fx, fy, maxWidth, maxHeight) }
+        if (vm.controls.recording) {
             Row(
                 Modifier.align(Alignment.TopStart).padding(12.dp)
                     .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
@@ -261,7 +261,7 @@ private fun LastShot(jpeg: ByteArray?, onOpen: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ZoomButton(label: String, dir: OpcCamera.ZoomDir, vm: ShootViewModel) {
+private fun ZoomButton(label: String, dir: ZoomDir, vm: ShootViewModel) {
     FilledTonalIconButton(
         onClick = {},
         shapes = IconButtonDefaults.shapes(),
@@ -342,15 +342,15 @@ private fun TimerSheet(vm: ShootViewModel, onDismiss: () -> Unit) {
             if (vm.profile?.canSelfTimer == true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("セルフタイマー", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    Switch(checked = vm.selfTimer, onCheckedChange = { vm.toggleSelfTimer() })
+                    Switch(checked = vm.controls.selfTimer, onCheckedChange = { vm.toggleSelfTimer() })
                 }
             }
             Text("インターバル撮影", style = MaterialTheme.typography.titleMedium)
             Stepper("枚数", count, listOf(5, 10, 30, 60, 100, 300)) { count = it }
             Stepper("間隔", secs, listOf(2, 5, 10, 30, 60, 300), suffix = "秒") { secs = it }
-            if (vm.intervalLeft > 0) {
+            if (vm.stills.intervalLeft > 0) {
                 OutlinedButton(onClick = vm::stopInterval, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                    Text("中止 (残り ${vm.intervalLeft} 枚)")
+                    Text("中止 (残り ${vm.stills.intervalLeft} 枚)")
                 }
             } else {
                 Button(

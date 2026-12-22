@@ -1,6 +1,5 @@
 package com.omlight.ui.connect
 
-import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.ComponentActivity
@@ -68,7 +67,7 @@ import com.omlight.session.SessionState
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ConnectScreen(state: SessionState, onConnect: () -> Unit, onJoin: (String, String, Boolean) -> Unit) {
+fun ConnectScreen(state: SessionState<*>, onConnect: () -> Unit, onJoin: (String, String, Boolean) -> Unit) {
     var showJoin by rememberSaveable { mutableStateOf(false) }
     val connecting = state is SessionState.Connecting
     val failed = state as? SessionState.Failed
@@ -201,10 +200,6 @@ private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String, Boolean) -
         } ?: run { error = failed }
     }
 
-    val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) scan()
-    }
-
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding(),
@@ -219,11 +214,7 @@ private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String, Boolean) -
             FilledTonalButton(
                 onClick = {
                     error = null
-                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                        scan()
-                    } else {
-                        camPerm.launch(Manifest.permission.CAMERA)
-                    }
+                    scan()
                 },
                 shapes = ButtonDefaults.shapes(),
                 modifier = Modifier.fillMaxWidth().height(56.dp),

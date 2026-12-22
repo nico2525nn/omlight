@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
  */
 object CameraSession {
 
-    private lateinit var core: SessionCore
+    private lateinit var core: SessionCore<OpcCamera>
 
     fun init(context: Context) {
         core = SessionCore(
@@ -32,7 +32,7 @@ object CameraSession {
         )
     }
 
-    val state: StateFlow<SessionState> get() = core.state
+    val state: StateFlow<SessionState<OpcCamera>> get() = core.state
     val libraryChanged: SharedFlow<Unit> get() = core.libraryChanged
     val camera: OpcCamera? get() = core.camera
 
@@ -50,23 +50,28 @@ object CameraSession {
      * the handshake. Nothing system-wide changes: only camera sockets use
      * the AP.
      */
-    private class WifiConnector(private val app: Context) : SessionConnector {
+    private class WifiConnector(private val app: Context) : SessionConnector<OpcCamera> {
 
-        override suspend fun open(ap: ApCredentials?): SessionLink = withContext(Dispatchers.IO) {
+        override suspend fun open(ap: ApCredentials?): SessionLink<OpcCamera> {
             val net = CameraNetwork(app)
+            var http: OpcHttp? = null
+            // The cleanup is outside withContext: a cancel that lands as it
+            // returns drops the result, and must still release the AP.
             try {
-                val http = reach(net, ap)
-                val cam = try {
-                    OpcCamera.connect(http).also { it.liveViewPort = BuildConfig.LIVEVIEW_PORT }
-                } catch (e: CancellationException) {
-                    http.close()
-                    throw e
-                } catch (e: Exception) {
-                    http.close()
-                    throw ConnectFailure(Problem.NO_ANSWER, e.message, e)
+                return withContext(Dispatchers.IO) {
+                    val h = reach(net, ap).also { http = it }
+                    val cam = try {
+                        OpcCamera.connect(h)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw ConnectFailure(Problem.NO_ANSWER, e.message, e)
+                    }
+                    cam.liveViewPort = BuildConfig.LIVEVIEW_PORT
+                    WifiLink(cam, net)
                 }
-                WifiLink(cam, net)
             } catch (e: Throwable) {
+                http?.close()
                 net.close()
                 throw e
             }
@@ -86,7 +91,11 @@ object CameraSession {
         }
     }
 
-    private class WifiLink(override val camera: OpcCamera, private val net: CameraNetwork) : SessionLink {
+    private class WifiLink(override val camera: OpcCamera, private val net: CameraNetwork) : SessionLink<OpcCamera> {
+
+        override val model: String get() = camera.profile.model
+        override val needsKeepAlive: Boolean get() = camera.profile.keepAlive
+        override suspend fun keepAlive() = camera.keepAlive()
 
         override fun watch(onLost: () -> Unit) {
             (camera.http.link as? NetworkLink)?.let { net.watch(it.network, onLost) }

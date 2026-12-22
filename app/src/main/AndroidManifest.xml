@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Camera Wi-Fi is an internet-less AP: route only camera traffic there,
          keep the rest on mobile data / other networks. -->
@@ -24,10 +25,8 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
-        android:usesPermissionFlags="neverForLocation" />
-    <!-- QR scanner for camera Wi-Fi credentials. -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
     <!-- Android 17+: local-network access. Ignored on older releases;
          with targetSdk 36 the grant is implicit, this is forward cover. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />

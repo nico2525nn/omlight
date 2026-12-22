@@ -4,7 +4,11 @@ import com.omlight.opc.CameraErrorException
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -35,7 +39,8 @@ class TransferEngineTest {
         val reported = ArrayList<Throwable>()
         var shooting = false
         override val current: String? get() = current0
-        override suspend fun awaitReconnect(): String? = current0
+        var waitForever = false
+        override suspend fun awaitReconnect(): String? = if (waitForever) awaitCancellation() else current0
         override fun isShooting(cam: String) = shooting
         override fun report(cam: String, error: Throwable) { reported += error }
         override suspend fun keepAlive(cam: String) = Unit
@@ -83,6 +88,19 @@ class TransferEngineTest {
         assertEquals(TransferPhase.IDLE, s.phase)
         assertTrue(journal.isDone(a) && journal.isDone(b))
         assertTrue("queue journal emptied", journal.queue.isEmpty())
+    }
+
+    @Test
+    fun aNewBatchCountsFromZero() = runTest {
+        val e = engine()
+        e.enqueue(listOf(a))
+        e.run()
+        assertEquals(1, e.state.value.done)
+        e.enqueue(listOf(a))
+        assertEquals("nothing new: keep the result on screen", 1, e.state.value.done)
+        e.enqueue(listOf(b))
+        assertEquals(0, e.state.value.done)
+        assertEquals(1, e.state.value.total)
     }
 
     @Test
@@ -178,6 +196,50 @@ class TransferEngineTest {
         val s = e.state.value
         assertTrue(s.queue.isEmpty() && s.active == null && s.failed.isEmpty())
         assertTrue(journal.queue.isEmpty())
+    }
+
+    @Test
+    fun parkInterruptsTheWaitForACamera() = runTest {
+        cameras.waitForever = true
+        cameras.current0 = null
+        val e = engine()
+        e.enqueue(listOf(a))
+        val worker = launch { e.run() }
+        runCurrent()
+        assertEquals(TransferPhase.WAITING, e.state.value.phase)
+        e.park()
+        worker.join()
+        assertEquals(TransferPhase.PARKED, e.state.value.phase)
+        assertEquals(ParkReason.USER, e.state.value.parkReason)
+        assertEquals(listOf(a), e.state.value.queue)
+    }
+
+    @Test
+    fun aFileSavedWhileParkingStillCounts() = runTest {
+        // Publishing can't be cancelled: it finishes although we parked.
+        behaviour[a.path] = { withContext(NonCancellable) { delay(1_000); journal.markDone(a) } }
+        val e = engine()
+        e.enqueue(listOf(a))
+        val worker = launch { e.run() }
+        runCurrent()
+        e.park()
+        worker.join()
+        val s = e.state.value
+        assertEquals(1, s.done)
+        assertEquals("nothing left to park", TransferPhase.IDLE, s.phase)
+    }
+
+    @Test
+    fun workAddedWhileOthersFailedStaysRunnable() = runTest {
+        behaviour[a.path] = { throw CameraErrorException("get", "1", "") }
+        val e = engine()
+        e.enqueue(listOf(a))
+        e.run()
+        assertTrue(e.enqueue(listOf(b)))
+        assertTrue(e.hasRunnableWork)
+        e.run()
+        assertTrue(journal.isDone(b))
+        assertEquals(listOf(a), e.state.value.failed)
     }
 
     @Test

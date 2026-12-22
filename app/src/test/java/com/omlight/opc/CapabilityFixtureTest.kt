@@ -88,7 +88,6 @@ class CapabilityFixtureTest {
         assertEquals("2.20", p.version)
         assertTrue(p.remote)
         assertTrue(p.encodeQuery)
-        assertTrue(p.canZoomToEnd)
         assertEquals("0640x0480", p.liveviewSize)
     }
 

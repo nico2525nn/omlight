@@ -19,7 +19,6 @@ import com.omlight.MainActivity
 import com.omlight.R
 import com.omlight.opc.tolerate
 import com.omlight.session.CameraSession
-import com.omlight.ui.common.formatSpeed
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
@@ -39,6 +38,7 @@ import kotlinx.coroutines.launch
 class DownloadService : LifecycleService() {
 
     private var worker: Job? = null
+    private var lastStartId = 0
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -75,30 +75,30 @@ class DownloadService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        lastStartId = startId
         when (intent?.action) {
             ACTION_PAUSE -> Transfers.pause()
             ACTION_RESUME -> Transfers.unpause()
-            ACTION_PARK -> Transfers.park(this)
-            ACTION_STOP -> stopSelf()
+            ACTION_PARK -> Transfers.park()
         }
-        if (worker?.isActive != true && intent?.action != ACTION_STOP) {
+        if (worker?.isActive != true) {
             worker = lifecycleScope.launch {
                 try {
-                    // run() returns on the main thread; anything enqueued
-                    // while it was finishing is picked up here instead of
-                    // being lost to a racing stopSelf().
                     do Transfers.run() while (Transfers.hasRunnableWork)
                 } finally {
-                    stopSelf()
+                    // Not when a newer start is on its way: that one brings
+                    // work for this instance, and gets its own worker.
+                    stopSelf(lastStartId)
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    /** Android 15+ dataSync time limit: park cleanly instead of crashing. */
+    /** Android 15+ dataSync time limit: the system kills the app unless we stop right now. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Transfers.park(this)
+        Transfers.park()
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -124,30 +124,21 @@ class DownloadService : LifecycleService() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
 
     private fun notification(s: TransferState): Notification {
-        val n = s.done + s.pending + s.failed.size
-        val title = when (s.phase) {
-            TransferPhase.PAUSED -> "一時停止中"
-            TransferPhase.WAITING -> "カメラを待っています"
-            else -> "保存中 ${minOf(s.done + 1, n)}/$n"
-        }
-        val text = buildString {
-            s.active?.let { append(it.name) }
-            if (s.speedBps > 0 && s.phase == TransferPhase.RUNNING) append(" ・ ").append(formatSpeed(s.speedBps))
-        }
+        val notice = TransferNotice.of(s)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_download)
-            .setContentTitle(title)
-            .setContentText(text)
+            .setContentTitle(notice.title)
+            .setContentText(notice.text)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setProgress(1000, (s.activeProgress * 1000).toInt(), s.activeTotal <= 0)
-        if (s.phase == TransferPhase.PAUSED) {
+            .setProgress(1000, ((notice.progress ?: 0f) * 1000).toInt(), notice.progress == null)
+        if (notice.paused) {
             b.addAction(0, "再開", action(1, ACTION_RESUME))
         } else {
             b.addAction(0, "一時停止", action(2, ACTION_PAUSE))
@@ -200,21 +191,16 @@ class DownloadService : LifecycleService() {
 
     companion object {
         private const val CHANNEL = "dl"
-        private const val NOTIF_ID = 1
+        internal const val NOTIF_ID = 1
         private const val OWNER = "transfer"
         private const val WAKE_TIMEOUT_MS = 60 * 60_000L
         private const val NOTIFY_MIN_INTERVAL_MS = 1_000L
         private const val WAKE_RENEW_MS = 50 * 60_000L
-        private const val ACTION_PAUSE = "com.omlight.transfer.PAUSE"
-        private const val ACTION_RESUME = "com.omlight.transfer.RESUME"
-        private const val ACTION_PARK = "com.omlight.transfer.PARK"
-        private const val ACTION_STOP = "com.omlight.transfer.STOP"
+        internal const val ACTION_PAUSE = "com.omlight.transfer.PAUSE"
+        internal const val ACTION_RESUME = "com.omlight.transfer.RESUME"
+        internal const val ACTION_PARK = "com.omlight.transfer.PARK"
 
         fun start(ctx: Context) =
             ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
-
-        fun stop(ctx: Context) {
-            ctx.stopService(Intent(ctx, DownloadService::class.java))
-        }
     }
 }

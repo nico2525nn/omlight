@@ -19,7 +19,6 @@ data class CameraProfile(
     /** Remote shooting (liveview, take, props) is available. */
     val remote: Boolean,
     val zoom: Boolean,
-    val canZoomToEnd: Boolean,
     /** Body has remote release (mode=shutter + exec_shutter). */
     val shutterMode: Boolean,
     /** Shutter uses the one-shot pair `1st2ndpush` / `2nd1strelease` (stock default). */
@@ -84,7 +83,6 @@ data class CameraProfile(
                 version = version,
                 remote = remote,
                 zoom = remote && zoom,
-                canZoomToEnd = remote && zoom && caps.hasArg("exec_takemisc", "move", "teleterm"),
                 shutterMode = caps.has("exec_shutter") && caps.hasArg(MODE_CGI, "mode", "shutter"),
                 oneShotShutter = caps.hasArg("exec_shutter", "com", "1st2ndpush") &&
                     caps.hasArg("exec_shutter", "com", "2nd1strelease"),

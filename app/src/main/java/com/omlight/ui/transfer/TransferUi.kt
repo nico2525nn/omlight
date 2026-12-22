@@ -42,7 +42,7 @@ import com.omlight.transfer.ParkReason
 import com.omlight.transfer.TransferPhase
 import com.omlight.transfer.TransferState
 import com.omlight.transfer.Transfers
-import com.omlight.ui.common.formatSpeed
+import com.omlight.formatSpeed
 
 /** True when the transfer pill has something to say. */
 fun TransferState.showsPill(): Boolean = headline(this) != null
@@ -145,18 +145,18 @@ fun TransferSheet(s: TransferState, onDismiss: () -> Unit) {
                 when {
                     s.isWorking -> {
                         Button(onClick = Transfers::pause, shapes = ButtonDefaults.shapes()) { Text("一時停止") }
-                        OutlinedButton(onClick = { Transfers.park(ctx) }) { Text("あとで続ける") }
+                        OutlinedButton(onClick = { Transfers.park() }) { Text("あとで続ける") }
                     }
                     s.phase == TransferPhase.PAUSED -> {
                         Button(onClick = Transfers::unpause, shapes = ButtonDefaults.shapes()) { Text("再開") }
-                        OutlinedButton(onClick = { Transfers.park(ctx) }) { Text("あとで続ける") }
+                        OutlinedButton(onClick = { Transfers.park() }) { Text("あとで続ける") }
                     }
                     s.pending > 0 || s.failed.isNotEmpty() -> {
                         Button(onClick = { Transfers.resume(ctx) }, shapes = ButtonDefaults.shapes()) {
                             Text(if (s.pending == 0) "もう一度試す" else "再開")
                         }
                         TextButton(onClick = {
-                            Transfers.discard(ctx)
+                            Transfers.discard()
                             onDismiss()
                         }) { Text("取り消す") }
                     }

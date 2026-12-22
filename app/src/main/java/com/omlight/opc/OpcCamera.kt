@@ -34,10 +34,10 @@ import okhttp3.Response
  * under the [ModeGate] in the mode the body requires, so concurrent users
  * (grid, downloads, liveview) never switch the mode under each other.
  */
-class OpcCamera internal constructor( // internal: session tests build one without a handshake
+class OpcCamera private constructor(
     val http: OpcHttp,
-    val profile: CameraProfile,
-) : Closeable {
+    override val profile: CameraProfile,
+) : ShootingCamera, Closeable {
 
     val gate = ModeGate(::switchMode)
 
@@ -55,7 +55,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
 
     private val _liveView = MutableStateFlow(false)
     /** True while [liveView] streams. */
-    val liveViewActive: StateFlow<Boolean> = _liveView.asStateFlow()
+    override val liveViewActive: StateFlow<Boolean> = _liveView.asStateFlow()
 
     private val caps get() = profile.caps
 
@@ -234,7 +234,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
      * with remote release use the two-stage shutter; others enter REC.
      * [point] (liveview coordinates) focuses there first when given.
      */
-    suspend fun takePicture(point: Pair<Int, Int>? = null) {
+    override suspend fun takePicture(point: Pair<Int, Int>?) {
         when {
             // Also while liveview is still starting: a SHUTTER request would
             // queue behind the stream's REC and fire much later.
@@ -300,14 +300,14 @@ class OpcCamera internal constructor( // internal: session tests build one witho
         }
     }
 
-    suspend fun movie(start: Boolean) = gate.with(CamMode.REC) {
+    override suspend fun movie(start: Boolean) = gate.with(CamMode.REC) {
         if (!profile.remote) throw UnsupportedException("movie")
         val com = if (start) "startmovietake" else "stopmovietake"
         OpcParse.checkOk("exec_takemotion", http.command("exec_takemotion.cgi", "com" to com))
     }
 
     /** Just-taken image (recview, else last JPEG). */
-    suspend fun lastShot(): ByteArray = gate.withAny {
+    override suspend fun lastShot(): ByteArray = gate.withAny {
         var last: IOException? = null
         for (com in listOf("getrecview", "getlastjpg")) {
             if (!caps.hasArg("exec_takemisc", "com", com)) continue
@@ -321,7 +321,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
         throw last ?: UnsupportedException("recview")
     }
 
-    suspend fun selfTimer(on: Boolean) {
+    override suspend fun selfTimer(on: Boolean) {
         if (!profile.canSelfTimer) throw UnsupportedException("set_takemode")
         gate.with(CamMode.REC) {
             OpcParse.checkOk("set_takemode", http.command("set_takemode.cgi", "com" to if (on) "selftimer" else "normal"))
@@ -329,7 +329,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
     }
 
     /** Lock AF (and AE where supported) at a liveview coordinate. */
-    suspend fun afLock(x: Int, y: Int) = gate.with(CamMode.REC) {
+    override suspend fun afLock(x: Int, y: Int) = gate.with(CamMode.REC) {
         val com = when (profile.afLock) {
             CameraProfile.AfLock.ASSIGN_AFLOCK -> "assignaflock"
             CameraProfile.AfLock.ASSIGN_AFFRAME -> "assignafframe"
@@ -338,7 +338,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
         OpcParse.checkOk("exec_takemotion", http.command("exec_takemotion.cgi", "com" to com, "point" to pointArg(x to y)))
     }
 
-    suspend fun afRelease() = gate.with(CamMode.REC) {
+    override suspend fun afRelease() = gate.with(CamMode.REC) {
         val com = when (profile.afLock) {
             CameraProfile.AfLock.ASSIGN_AFLOCK -> "releaseaflock"
             CameraProfile.AfLock.ASSIGN_AFFRAME -> "releaseafframe"
@@ -348,9 +348,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
         Unit
     }
 
-    enum class ZoomDir { TELE, WIDE }
-
-    suspend fun zoom(dir: ZoomDir, start: Boolean) {
+    override suspend fun zoom(dir: ZoomDir, start: Boolean) {
         if (!profile.zoom) throw UnsupportedException("zoom")
         gate.with(CamMode.REC) {
             val move = when {
@@ -362,16 +360,8 @@ class OpcCamera internal constructor( // internal: session tests build one witho
         }
     }
 
-    suspend fun zoomToEnd(dir: ZoomDir) {
-        if (!profile.canZoomToEnd) throw UnsupportedException("zoom end")
-        gate.with(CamMode.REC) {
-            val move = if (dir == ZoomDir.TELE) "teleterm" else "wideterm"
-            OpcParse.checkOk("exec_takemisc", http.command("exec_takemisc.cgi", "com" to "ctrlzoom", "move" to move))
-        }
-    }
-
     /** Liveview frame size in coordinate space (lvqty), e.g. 640x480. */
-    val liveViewDims: Pair<Int, Int>
+    override val liveViewDims: Pair<Int, Int>
         get() = SIZE_RE.find(profile.liveviewSize)?.let {
             it.groupValues[1].toInt() to it.groupValues[2].toInt()
         } ?: (640 to 480)
@@ -380,7 +370,7 @@ class OpcCamera internal constructor( // internal: session tests build one witho
      * Stream liveview JPEGs to [onFrame] until cancelled. Holds REC for
      * the whole session; shots join it, PLAY users wait.
      */
-    suspend fun liveView(onFrame: suspend (ByteArray) -> Unit) {
+    override suspend fun liveView(onFrame: suspend (ByteArray) -> Unit) {
         if (!profile.remote) throw UnsupportedException("liveview")
         if (closing) throw CancellationException("camera closing")
         liveViewWanted.incrementAndGet()
@@ -457,14 +447,14 @@ class OpcCamera internal constructor( // internal: session tests build one witho
 
     // -- properties ------------------------------------------------------------
 
-    suspend fun props(): List<CamProp> {
+    override suspend fun props(): List<CamProp> {
         if (!profile.canProps) return emptyList()
         return gate.with(CamMode.REC) {
             OpcParse.camPropList(http.text("get_camprop.cgi", "com" to "desc", "propname" to "desclist"))
         }
     }
 
-    suspend fun setProp(name: String, value: String) = gate.with(CamMode.REC) {
+    override suspend fun setProp(name: String, value: String) = gate.with(CamMode.REC) {
         val xml = "<?xml version=\"1.0\"?>\r\n<set>\r\n<value>$value</value>\r\n</set>\r\n"
         OpcParse.checkOk(
             "set_camprop",

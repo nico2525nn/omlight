@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,6 +122,8 @@ class TransferEngine<C>(
             val fresh = items.distinctBy { it.path }.filter { it.path !in known && !journal.isDone(it) }
             val next = s.copy(
                 queue = s.queue + fresh,
+                // A new batch counts from zero ("1/3", not "14/16").
+                done = if (s.phase == TransferPhase.IDLE && fresh.isNotEmpty()) 0 else s.done,
                 failed = s.failed.filterNot { f -> items.any { it.path == f.path } },
                 parkReason = null,
             )
@@ -217,12 +220,9 @@ class TransferEngine<C>(
             // Pause gate: hold here until unpaused or parked. A long pause
             // parks, so the foreground service doesn't idle for hours.
             val s = withTimeoutOrNull(MAX_PAUSE_MS) { _state.first { it.phase != TransferPhase.PAUSED } }
-            if (s == null) {
-                park()
-                return@withContext
-            }
-            if (s.phase == TransferPhase.PARKED) return@withContext
-            val item = takeNext() ?: break
+            if (s == null) park()
+            if (_state.value.phase == TransferPhase.PARKED) break
+            val item = takeNext() ?: if (hasRunnableWork) continue else break
             val outcome = attempt(item)
             // Discarded meanwhile: the queue was reset, don't write into it.
             if (gen != generation) return@withContext
@@ -248,22 +248,44 @@ class TransferEngine<C>(
                     }
                     requeueActive()
                     _state.update { it.copy(phase = TransferPhase.PARKED, parkReason = ParkReason.LINK_LOST) }
-                    return@withContext
                 }
             }
         }
-        _state.update { it.copy(phase = if (it.failed.isEmpty()) TransferPhase.IDLE else TransferPhase.PARKED) }
+        // Work added since the last look stays runnable: the caller goes on.
+        _state.update {
+            when {
+                it.pending > 0 -> it
+                it.failed.isEmpty() -> it.copy(phase = TransferPhase.IDLE, parkReason = null)
+                else -> it.copy(phase = TransferPhase.PARKED)
+            }
+        }
         journal()
     }
 
     private enum class Outcome { Done, Failed, Requeue, LinkLost, NoCamera }
 
+    /** One item, dropped the moment the user pauses, parks or discards. */
+    private suspend fun attempt(item: DlItem): Outcome = try {
+        coroutineScope {
+            val watcher = launch {
+                _state.first { !it.isWorking }
+                throw StopSignal()
+            }
+            transfer(item).also { watcher.cancel() }
+        }
+    } catch (_: StopSignal) {
+        // Too late to stop a file that was already being saved: it counts.
+        if (journal.isDone(item)) Outcome.Done else Outcome.Requeue
+    }
+
+    private class StopSignal : Exception()
+
     /**
      * Download with recovery: link failures wait for the session to
      * reconnect and resume from the staged bytes; camera refusals and
-     * phone-side save failures fail the item; pause/park requeue it.
+     * phone-side save failures fail the item.
      */
-    private suspend fun attempt(item: DlItem): Outcome {
+    private suspend fun transfer(item: DlItem): Outcome {
         var linkErrors = 0
         while (true) {
             val cam = cameras.current ?: run {
@@ -272,29 +294,20 @@ class TransferEngine<C>(
             } ?: return Outcome.NoCamera
             if (cameras.isShooting(cam)) setPhase(TransferPhase.WAITING)
             try {
-                coroutineScope {
-                    val watcher = launch {
-                        _state.first { it.phase == TransferPhase.PAUSED || it.phase == TransferPhase.PARKED }
-                        throw PausedSignal()
+                val speed = SpeedMeter(now)
+                fetcher.fetch(cam, item, onSaved = { journal.markDone(item) }) { bytes, total ->
+                    val bps = speed.sample(bytes)
+                    _state.update {
+                        it.copy(
+                            phase = if (it.phase == TransferPhase.WAITING) TransferPhase.RUNNING else it.phase,
+                            activeBytes = bytes,
+                            activeTotal = total,
+                            speedBps = bps ?: it.speedBps,
+                        )
                     }
-                    val speed = SpeedMeter(now)
-                    fetcher.fetch(cam, item, onSaved = { journal.markDone(item) }) { bytes, total ->
-                        val bps = speed.sample(bytes)
-                        _state.update {
-                            it.copy(
-                                phase = if (it.phase == TransferPhase.WAITING) TransferPhase.RUNNING else it.phase,
-                                activeBytes = bytes,
-                                activeTotal = total,
-                                speedBps = bps ?: it.speedBps,
-                            )
-                        }
-                    }
-                    watcher.cancel()
                 }
                 cameras.keepAlive(cam)
                 return Outcome.Done
-            } catch (_: PausedSignal) {
-                return Outcome.Requeue
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -307,8 +320,6 @@ class TransferEngine<C>(
             }
         }
     }
-
-    private class PausedSignal : Exception()
 
     /** Bytes/s over windows of at least 500 ms; null between samples. */
     private class SpeedMeter(private val now: () -> Long) {
@@ -326,22 +337,22 @@ class TransferEngine<C>(
         }
     }
 
+    /** Activate the next unsaved item; null when there is none or the user just stopped us. */
     private fun takeNext(): DlItem? {
-        var next: DlItem? = null
-        _state.update { s ->
-            next = s.queue.firstOrNull { !journal.isDone(it) }
-            val rest = s.queue.dropWhile { it !== next }.drop(1)
+        val s = _state.updateAndGet { s ->
+            if (!s.isWorking) return@updateAndGet s
+            val next = s.queue.firstOrNull { !journal.isDone(it) }
             s.copy(
-                queue = rest,
+                queue = s.queue.dropWhile { it !== next }.drop(1),
                 active = next,
                 activeBytes = 0,
                 activeTotal = next?.sizeBytes ?: 0,
                 speedBps = 0,
-                phase = if (next != null && s.phase != TransferPhase.PAUSED) TransferPhase.RUNNING else s.phase,
+                phase = TransferPhase.RUNNING,
             )
         }
         journal()
-        return next
+        return s.active
     }
 
     private fun finish(ok: Boolean) {

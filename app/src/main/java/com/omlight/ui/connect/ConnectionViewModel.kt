@@ -3,6 +3,7 @@ package com.omlight.ui.connect
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.omlight.opc.OpcCamera
 import com.omlight.session.ApCredentials
 import com.omlight.session.CameraSession
 import com.omlight.session.Problem
@@ -14,7 +15,7 @@ import kotlinx.coroutines.launch
 /** Connection screen + app-level session ownership. */
 class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
 
-    val state: StateFlow<SessionState> = CameraSession.state
+    val state: StateFlow<SessionState<OpcCamera>> = CameraSession.state
 
     init {
         // The UI keeps the session alive while it exists; the download
@@ -32,7 +33,7 @@ class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun disconnect() {
         // Park first so the transfer worker doesn't reconnect behind the user's back.
-        Transfers.parkIfPending(getApplication())
+        Transfers.parkIfPending()
         viewModelScope.launch { CameraSession.disconnect() }
     }
 

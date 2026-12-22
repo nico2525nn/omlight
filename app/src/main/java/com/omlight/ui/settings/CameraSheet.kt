@@ -38,7 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.omlight.opc.CameraProfile
-import com.omlight.ui.common.formatBytes
+import com.omlight.formatBytes
 import com.omlight.ui.shoot.ShootViewModel
 
 /** Camera sheet: identity + card, the full property list, and the exits. */
@@ -53,7 +53,7 @@ fun CameraSheet(
 ) {
     LaunchedEffect(Unit) {
         vm.load()
-        if (shoot.props.isEmpty()) shoot.loadProps()
+        if (shoot.controls.props.isEmpty()) shoot.loadProps()
     }
     var showProps by remember { mutableStateOf(false) }
     var confirmOff by remember { mutableStateOf(false) }
@@ -80,10 +80,10 @@ fun CameraSheet(
                 colors = transparent,
             )
             if (showProps) {
-                if (shoot.props.isEmpty()) {
+                if (shoot.controls.props.isEmpty()) {
                     Text("取得できませんでした", Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                shoot.props.forEach { p ->
+                shoot.controls.props.forEach { p ->
                     var open by remember(p.name) { mutableStateOf(false) }
                     Box {
                         ListItem(

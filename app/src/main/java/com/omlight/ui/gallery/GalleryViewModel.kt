@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.omlight.opc.CamEntry
@@ -15,7 +16,7 @@ import com.omlight.session.SessionState
 import com.omlight.transfer.DlItem
 import com.omlight.transfer.Transfers
 import com.omlight.ui.common.Messages
-import com.omlight.ui.common.launchCameraAction
+import com.omlight.ui.common.cameraActions
 import com.omlight.ui.common.startOfDay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     private var camera: OpcCamera? = null
     private var refreshJob: Job? = null
+    private val actions = cameraActions(viewModelScope)
 
     val thumbnails = GalleryThumbnails(ThumbStore(app), viewModelScope) { camera }
     val files = FileDetailsLoader(camera = { camera }, thumb = { thumbnails[it] })
@@ -91,7 +93,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             CameraSession.libraryChanged.debounce(700).collect { refresh() }
         }
         viewModelScope.launch {
-            Transfers.state.map { it.done }.distinctUntilChanged().collect { reconcileSaved() }
+            Transfers.state.map { it.done to it.phase }.distinctUntilChanged().collect { reconcileSaved() }
         }
     }
 
@@ -143,7 +145,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val v = (zoom + dir).coerceIn(0, ROW_HEIGHTS_DP.size - 1)
         if (v == zoom) return
         zoom = v
-        prefs().edit().putInt(KEY_ZOOM, v).apply()
+        prefs().edit { putInt(KEY_ZOOM, v) }
     }
 
     private fun prefs() = getApplication<Application>().getSharedPreferences("ui", 0)
@@ -187,7 +189,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val failure = { e: Exception ->
             if (e is UnsupportedException) "このカメラは削除に対応していません" else "削除できませんでした"
         }
-        viewModelScope.launchCameraAction(cam, failure) {
+        actions.launch(cam, failure) {
             cam.delete(entry.path)
             Messages.show("削除しました")
             onDone()
@@ -197,7 +199,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearReservations() {
         val cam = camera ?: return
-        viewModelScope.launchCameraAction(cam, "解除できませんでした") {
+        actions.launch(cam, "解除できませんでした") {
             cam.clearReservations()
             refresh()
         }
