@@ -4,4 +4,8 @@
          from another phone would cause phantom skips. -->
     <exclude domain="sharedpref" path="transfer.xml" />
     <exclude domain="sharedpref" path="transfer_history.xml" />
+    <exclude domain="database" path="transfer.db" />
+    <exclude domain="database" path="transfer.db-journal" />
+    <exclude domain="database" path="transfer.db-wal" />
+    <exclude domain="database" path="transfer.db-shm" />
 </full-backup-content>

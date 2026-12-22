@@ -177,8 +177,8 @@ fun ViewerScreen(vm: GalleryViewModel, transfer: TransferState) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ZoomablePage(vm: GalleryViewModel, entry: CamEntry, onTap: () -> Unit) {
-    val thumb = vm.thumbs[entry.path]
-    val preview by produceState<ByteArray?>(null, entry.path) { value = vm.preview(entry.path) }
+    val thumb = vm.thumbnails[entry.path]
+    val preview by produceState<ByteArray?>(null, entry.path) { value = vm.files.preview(entry.path) }
     val full = rememberJpeg("pv:${entry.path}", preview, degrees = -1, maxEdge = 2560)
     val seed = rememberJpeg(entry.path, thumb?.jpeg, thumb?.degrees ?: 0, maxEdge = 480)
     var scale by remember { mutableFloatStateOf(1f) }
@@ -243,7 +243,7 @@ private fun ZoomablePage(vm: GalleryViewModel, entry: CamEntry, onTap: () -> Uni
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun InfoSheet(vm: GalleryViewModel, entry: CamEntry, onDismiss: () -> Unit) {
-    val details by produceState(FileDetails(), entry.path) { value = vm.details(entry) }
+    val details by produceState(FileDetails(), entry.path) { value = vm.files.details(entry) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),

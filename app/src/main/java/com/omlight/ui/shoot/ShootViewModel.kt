@@ -19,6 +19,7 @@ import com.omlight.opc.tolerate
 import com.omlight.session.CameraSession
 import com.omlight.session.SessionState
 import com.omlight.ui.common.Messages
+import com.omlight.ui.common.launchCameraAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -141,17 +142,12 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
     fun shoot(at: Pair<Float, Float>? = null) {
         val cam = camera ?: return
         if (busy) return
-        viewModelScope.launch {
-            busy = true
+        busy = true
+        viewModelScope.launchCameraAction(cam, ::shootError) {
             try {
                 takeOne(cam, at)
                 lastShot = tolerate("last shot preview") { cam.lastShot() } ?: lastShot
                 CameraSession.notifyLibraryChanged()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Messages.show(shootError(e))
-                CameraSession.report(cam, e)
             } finally {
                 busy = false
             }
@@ -184,18 +180,11 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleMovie() {
         val cam = camera ?: return
-        viewModelScope.launch {
-            val start = !recording
-            try {
-                cam.movie(start)
-                recording = start
-                if (!start) CameraSession.notifyLibraryChanged()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Messages.show(if (start) "録画を開始できませんでした" else "録画を停止できませんでした")
-                CameraSession.report(cam, e)
-            }
+        val start = !recording
+        viewModelScope.launchCameraAction(cam, if (start) "録画を開始できませんでした" else "録画を停止できませんでした") {
+            cam.movie(start)
+            recording = start
+            if (!start) CameraSession.notifyLibraryChanged()
         }
     }
 
@@ -204,22 +193,18 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
         val cam = camera ?: return
         // No AF-point commands: the tap is a touch shutter (focus there + shoot).
         if (cam.profile.afLock == CameraProfile.AfLock.NONE) return shoot(fx to fy)
-        viewModelScope.launch {
-            try {
-                if (afPoint != null) {
-                    cam.afRelease()
-                    afPoint = null
-                } else {
-                    val (w, h) = cam.liveViewDims
-                    cam.afLock((fx * (w - 1)).toInt(), (fy * (h - 1)).toInt())
-                    afPoint = fx to fy
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+        val failure = { e: Exception ->
+            afPoint = null
+            if (e is TakeFailedException) "ピントが合いませんでした" else null
+        }
+        viewModelScope.launchCameraAction(cam, failure) {
+            if (afPoint != null) {
+                cam.afRelease()
                 afPoint = null
-                if (e is TakeFailedException) Messages.show("ピントが合いませんでした")
-                CameraSession.report(cam, e)
+            } else {
+                val (w, h) = cam.liveViewDims
+                cam.afLock((fx * (w - 1)).toInt(), (fy * (h - 1)).toInt())
+                afPoint = fx to fy
             }
         }
     }
@@ -228,40 +213,27 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
         val cam = camera ?: return
         // Main.immediate + a FIFO mutex: start/stop reach the camera in
         // press order, so a quick tap can never leave the lens moving.
-        viewModelScope.launch {
-            try {
-                zoomLock.withLock { cam.zoom(dir, start) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Only a refusal means "this lens can't"; a dropped link is reported as such.
-                if (start && (e is UnsupportedException || e is CameraErrorException)) {
-                    Messages.show("このレンズはズーム操作に対応していません")
-                }
-                CameraSession.report(cam, e)
-            }
+        // Only a refusal means "this lens can't"; a dropped link is reported as such.
+        val failure = { e: Exception ->
+            if (start && (e is UnsupportedException || e is CameraErrorException)) "このレンズはズーム操作に対応していません" else null
+        }
+        viewModelScope.launchCameraAction(cam, failure) {
+            zoomLock.withLock { cam.zoom(dir, start) }
         }
     }
 
     fun toggleSelfTimer() {
         val cam = camera ?: return
-        viewModelScope.launch {
-            try {
-                cam.selfTimer(!selfTimer)
-                selfTimer = !selfTimer
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                CameraSession.report(cam, e)
-                Messages.show("セルフタイマーを切り替えられませんでした")
-            }
+        viewModelScope.launchCameraAction(cam, "セルフタイマーを切り替えられませんでした") {
+            cam.selfTimer(!selfTimer)
+            selfTimer = !selfTimer
         }
     }
 
     fun startInterval(count: Int, seconds: Int) {
         val cam = camera ?: return
         if (intervalJob?.isActive == true) return
-        intervalJob = viewModelScope.launch {
+        intervalJob = viewModelScope.launchCameraAction(cam, { e -> "インターバル撮影を中断しました: ${shootError(e)}" }) {
             try {
                 for (i in 0 until count) {
                     intervalLeft = count - i
@@ -274,11 +246,6 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
                     if (i + 1 < count) delay(seconds * 1000L)
                 }
                 Messages.show("インターバル撮影が終わりました ($count 枚)")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                CameraSession.report(cam, e)
-                Messages.show("インターバル撮影を中断しました: ${shootError(e)}")
             } finally {
                 intervalLeft = 0
                 CameraSession.notifyLibraryChanged()
@@ -300,16 +267,9 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setProp(name: String, value: String) {
         val cam = camera ?: return
-        viewModelScope.launch {
-            try {
-                cam.setProp(name, value)
-                props = props.map { if (it.name == name) it.copy(value = value) else it }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Messages.show("設定を変更できませんでした")
-                CameraSession.report(cam, e)
-            }
+        viewModelScope.launchCameraAction(cam, "設定を変更できませんでした") {
+            cam.setProp(name, value)
+            props = props.map { if (it.name == name) it.copy(value = value) else it }
         }
     }
 

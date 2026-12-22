@@ -184,9 +184,9 @@ private fun Grid(vm: GalleryViewModel, transfer: TransferState, selection: Selec
         val gapPx = with(density) { gap.toPx() }
         val widthPx = with(density) { (maxWidth - 8.dp).toPx() }
         val targetPx = with(density) { GalleryViewModel.ROW_HEIGHTS_DP[vm.zoom].dp.toPx() }
-        val rows = remember(vm.sections, widthPx, targetPx, vm.aspectVersion) {
+        val rows = remember(vm.sections, widthPx, targetPx, vm.thumbnails.aspectVersion) {
             vm.sections.map { s ->
-                s to Justify.pack(s.items.map { Justify.Cell(it.path, vm.aspect(it.path)) }, widthPx, targetPx, gapPx)
+                s to Justify.pack(s.items.map { Justify.Cell(it.path, vm.thumbnails.aspect(it.path)) }, widthPx, targetPx, gapPx)
             }
         }
         val byPath = remember(vm.entries) { vm.entries.associateBy { it.path } }
@@ -219,7 +219,7 @@ private fun Grid(vm: GalleryViewModel, transfer: TransferState, selection: Selec
                             for (cell in row.cells) {
                                 val e = byPath[cell.key] ?: continue
                                 key(e.path) {
-                                LaunchedEffect(e.path) { vm.loadThumb(e) }
+                                LaunchedEffect(e.path) { vm.thumbnails.load(e) }
                                 Cell(
                                     entry = e,
                                     vm = vm,
@@ -280,7 +280,7 @@ private fun Cell(
     onLongClick: () -> Unit,
     modifier: Modifier,
 ) {
-    val thumb = vm.thumbs[entry.path]
+    val thumb = vm.thumbnails[entry.path]
     val img = rememberJpeg(entry.path, thumb?.jpeg, thumb?.degrees ?: 0, maxEdge = 480)
     val pad by androidx.compose.animation.core.animateDpAsState(if (selected) 10.dp else 0.dp, label = "sel")
     Box(

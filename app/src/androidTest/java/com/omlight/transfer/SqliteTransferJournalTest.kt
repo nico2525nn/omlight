@@ -1,0 +1,108 @@
+package com.omlight.transfer
+
+import android.content.Context
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Runs on a device: real SQLite + SharedPreferences, under test-only names. */
+@RunWith(AndroidJUnit4::class)
+class SqliteTransferJournalTest {
+
+    private val ctx: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val db = "journal_test.db"
+    private val qp = "journal_test_queue"
+    private val hp = "journal_test_history"
+    private val open = ArrayList<SqliteTransferJournal>()
+
+    private val a = DlItem("/DCIM/100OLYMP/P1.JPG", 100, 7)
+    private val b = DlItem("/DCIM/100OLYMP/P2.ORF", 200, 8)
+
+    private fun journal() = SqliteTransferJournal(ctx, db, qp, hp).also { open += it }
+
+    @After
+    fun cleanUp() {
+        open.forEach { it.close() }
+        ctx.deleteDatabase(db)
+        ctx.deleteSharedPreferences(qp)
+        ctx.deleteSharedPreferences(hp)
+    }
+
+    @Test
+    fun historyAndQueueSurviveReopen() {
+        journal().apply {
+            markDone(a)
+            saveQueue(listOf(b))
+        }
+        val j = journal()
+        assertTrue(j.isDone(a))
+        assertFalse(j.isDone(b))
+        assertEquals(listOf(a), j.history())
+        assertEquals(listOf(b), j.loadQueue())
+    }
+
+    @Test
+    fun aNewerFileAtTheSamePathReplacesTheOld() {
+        val j = journal()
+        j.markDone(a)
+        val replaced = a.copy(sizeBytes = 999)
+        j.markDone(replaced)
+        assertFalse("old size no longer counts as saved", j.isDone(a))
+        assertTrue(j.isDone(replaced))
+        assertEquals(1, j.history().size)
+    }
+
+    @Test
+    fun forgetAndClear() {
+        val j = journal()
+        j.markDone(a)
+        j.markDone(b)
+        j.forget(listOf(a))
+        assertFalse(j.isDone(a))
+        assertTrue(j.isDone(b))
+        j.clearHistory()
+        assertFalse(j.isDone(b))
+        assertTrue(journal().history().isEmpty())
+    }
+
+    @Test
+    fun importsV10JsonOnceAndRemovesIt() {
+        val now = System.currentTimeMillis()
+        ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).edit()
+            .putString("done_v1", """[{"p":"${a.path}","s":100,"t":7,"saved":$now},{"broken":true}]""").commit()
+        ctx.getSharedPreferences(qp, Context.MODE_PRIVATE).edit()
+            .putString("queue_v2", """[{"p":"${b.path}","s":200,"t":8}]""").commit()
+
+        val j = journal()
+        assertTrue("history imported (bad entry skipped)", j.isDone(a))
+        assertEquals(listOf(b), j.loadQueue())
+        assertFalse(ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).contains("done_v1"))
+        assertFalse(ctx.getSharedPreferences(qp, Context.MODE_PRIVATE).contains("queue_v2"))
+
+        // Second open: nothing left to import, data still there.
+        j.close()
+        open.remove(j)
+        assertTrue(journal().isDone(a))
+    }
+
+    @Test
+    fun unreadableLegacyDocumentIsKeptAside() {
+        ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).edit().putString("done_v1", "{not json").commit()
+        val j = journal()
+        assertTrue(j.history().isEmpty())
+        assertEquals("{not json", ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).getString("done_v1_corrupt", null))
+    }
+
+    @Test
+    fun expiredHistoryIsPrunedOnOpen() {
+        val old = System.currentTimeMillis() - 91L * 24 * 3600 * 1000
+        ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).edit()
+            .putString("done_v1", """[{"p":"${a.path}","s":100,"t":7,"saved":$old}]""").commit()
+        assertFalse(journal().isDone(a))
+    }
+}

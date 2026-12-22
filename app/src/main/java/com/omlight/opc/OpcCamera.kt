@@ -34,7 +34,7 @@ import okhttp3.Response
  * under the [ModeGate] in the mode the body requires, so concurrent users
  * (grid, downloads, liveview) never switch the mode under each other.
  */
-class OpcCamera private constructor(
+class OpcCamera internal constructor( // internal: session tests build one without a handshake
     val http: OpcHttp,
     val profile: CameraProfile,
 ) : Closeable {
