@@ -48,14 +48,6 @@ class NetworkLink(val network: Network) : CameraLink {
     override val id: Long get() = network.networkHandle
 }
 
-/** Why a connection attempt failed, for the connect screen. */
-sealed interface LinkProblem {
-    data object WifiOff : LinkProblem
-    data object NoLocalNetworkPermission : LinkProblem
-    data object NoCamera : LinkProblem
-    data object JoinDeclined : LinkProblem
-}
-
 /**
  * Finds or joins the camera's Wi-Fi.
  *
@@ -71,8 +63,6 @@ class CameraNetwork(context: Context) : Closeable {
     private var watcher: ConnectivityManager.NetworkCallback? = null
 
     fun wifiUp(): Boolean = wifiNetworks().isNotEmpty()
-
-    fun vpnActive(): Boolean = allNetworks().any { caps(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
 
     fun localNetworkGranted(): Boolean =
         Build.VERSION.SDK_INT < 37 ||
@@ -103,12 +93,11 @@ class CameraNetwork(context: Context) : Closeable {
     }
 
     /**
-     * Android 10+: join the camera AP for this app only (system dialog;
+     * Join the camera AP for this app only (system dialog;
      * system Wi-Fi settings untouched). The request stays registered
      * until [close]: releasing it drops the AP.
      */
     suspend fun join(ssid: String, passphrase: String, wpa3: Boolean, host: String, port: Int): OpcHttp? {
-        if (Build.VERSION.SDK_INT < 29) return null
         val done = CompletableDeferred<Network?>()
         // WPA3-SAE only when the QR says so AND the phone can (stock rule).
         val sae = wpa3 && ctx.getSystemService(WifiManager::class.java)?.isWpa3SaeSupported == true

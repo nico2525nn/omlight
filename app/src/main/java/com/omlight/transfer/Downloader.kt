@@ -1,5 +1,7 @@
 package com.omlight.transfer
 
+import android.system.ErrnoException
+import android.system.OsConstants
 import com.omlight.media.FileSniff
 import com.omlight.opc.Diag
 import com.omlight.opc.HttpStatusException
@@ -16,6 +18,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Response
 
+/** Saving on the phone failed (not the camera link); [storageFull] = no space left. */
+class LocalSaveException(name: String, cause: Throwable, val storageFull: Boolean = isNoSpace(cause)) :
+    Exception("$name: save failed", cause) {
+
+    private companion object {
+        fun isNoSpace(e: Throwable): Boolean =
+            generateSequence(e) { it.cause }.any { (it as? ErrnoException)?.errno == OsConstants.ENOSPC }
+    }
+}
+
 /**
  * One original -> staging file -> verified -> MediaStore.
  *
@@ -27,17 +39,30 @@ import okhttp3.Response
  * - The staging file survives link loss and pause, so the next attempt
  *   continues from where the bytes stopped.
  */
-/** Saving on the phone failed (not the camera link). */
-class LocalSaveException(name: String, cause: Throwable) : Exception("$name: save failed", cause)
-
 class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
 
     class Progress(val bytes: Long, val total: Long)
 
-    /** Throws [IOException] (link) or [OpcException] (camera) on failure. */
-    suspend fun download(cam: OpcCamera, item: DlItem, onSaved: () -> Unit, onProgress: (Progress) -> Unit) =
+    /** Throws [IOException] (link), [OpcException] (camera) or [LocalSaveException] (phone). */
+    suspend fun download(cam: OpcCamera, item: DlItem, onSaved: () -> Unit, onProgress: (Progress) -> Unit) {
+        val tmp = stagingFile(item)
+        try {
+            stageAndPublish(cam, item, tmp, onSaved, onProgress)
+        } catch (e: LocalSaveException) {
+            // Don't sit on the space the user has to free.
+            if (e.storageFull && !tmp.delete()) Diag.warn("could not delete ${tmp.name}")
+            throw e
+        }
+    }
+
+    private suspend fun stageAndPublish(
+        cam: OpcCamera,
+        item: DlItem,
+        tmp: File,
+        onSaved: () -> Unit,
+        onProgress: (Progress) -> Unit,
+    ) =
         withContext(Dispatchers.IO) {
-            val tmp = stagingFile(item)
             // v1.0.0 named staging files with takenAt too: keep their bytes.
             if (!tmp.exists()) legacyStagingFile(item).takeIf { it.exists() }?.renameTo(tmp)
             if (item.sizeBytes > 0 && tmp.length() > item.sizeBytes) tmp.delete()
@@ -51,13 +76,7 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
             // Publishing and bookkeeping must not be split by a cancel:
             // otherwise the next run would save the same file twice.
             withContext(NonCancellable) {
-                try {
-                    media.publish(tmp, item)
-                } catch (e: IOException) {
-                    // Phone-side (storage full, MediaStore refused): retrying
-                    // the camera link won't help.
-                    throw LocalSaveException(item.name, e)
-                }
+                local(item) { media.publish(tmp, item) }
                 onSaved()
                 tmp.delete()
             }
@@ -86,7 +105,7 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
         var done = start
         var checkedHead = resumed
         onProgress(Progress(done, total))
-        FileOutputStream(tmp, resumed).use { out ->
+        local(item) { FileOutputStream(tmp, resumed) }.use { out ->
             r.body!!.byteStream().use { src ->
                 val buf = ByteArray(64 * 1024)
                 val head = ByteArray(64)
@@ -107,7 +126,7 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
                             checkedHead = true
                         }
                     }
-                    out.write(buf, 0, n)
+                    local(item) { out.write(buf, 0, n) }
                     done += n
                     val now = System.currentTimeMillis()
                     if (now - lastTick > 250) {
@@ -121,6 +140,13 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
         // Short read = the link dropped mid-file: plain IOException, so the
         // caller treats it as a link failure and resumes from here.
         if (total > 0 && done != total) throw IOException("short read: $done of $total")
+    }
+
+    /** Phone-side I/O: retrying the camera link won't help when it fails. */
+    private inline fun <T> local(item: DlItem, block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        throw LocalSaveException(item.name, e)
     }
 
     /** Content-Range total when resumed, else Content-Length, else listing size. */

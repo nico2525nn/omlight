@@ -175,7 +175,7 @@ private fun Liveview(vm: ShootViewModel) {
     ) {
         if (img != null) {
             Image(img, "ライブビュー", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        } else if (vm.live.failed) {
+        } else if (vm.live.failed && vm.profile != null) { // else reconnecting: nothing to tap
             Text("ライブビューを受信できません\nタップで再試行", color = Color.White, textAlign = TextAlign.Center)
         } else {
             // The camera serves one mode at a time: a file being saved

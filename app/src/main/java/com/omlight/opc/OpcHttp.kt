@@ -130,11 +130,11 @@ class OpcHttp(
     /**
      * Fire a request whose success kills the link (power off, reboot).
      * A dropped link is the expected outcome; a camera refusal (HTTP
-     * error) is not, and propagates.
+     * error, or an error document with HTTP 200) is not, and propagates.
      */
     suspend fun fireAndForget(cgi: String, vararg params: Pair<String, String>) {
         try {
-            open(cgi, params.toList()).close()
+            OpcParse.checkOk(cgi, open(cgi, params.toList()).use { it.bodyString() })
         } catch (e: IOException) {
             if (!e.isLinkFailure()) throw e
             Diag.warn("$cgi: link dropped (expected)", e)

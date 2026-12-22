@@ -10,6 +10,9 @@ package com.omlight.transfer
  *
  * [markDone] must be durable when it returns: the queue forgets the file
  * right after, and a kill in between would otherwise save it twice later.
+ *
+ * Writes never throw: with the phone's storage full the engine must go on
+ * from memory, or the user couldn't even discard the queue to free space.
  */
 interface TransferJournal {
     fun isDone(item: DlItem): Boolean

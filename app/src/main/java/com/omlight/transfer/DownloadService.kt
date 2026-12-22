@@ -45,12 +45,8 @@ class DownloadService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        val initial = notification(Transfers.state.value)
-        if (Build.VERSION.SDK_INT >= 29) {
-            ServiceCompat.startForeground(this, NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, initial)
-        }
+        val initial = notification(TransferNotice.of(Transfers.state.value))
+        ServiceCompat.startForeground(this, NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         acquireLocks()
         CameraSession.retain(OWNER)
         lifecycleScope.launch {
@@ -62,11 +58,11 @@ class DownloadService : LifecycleService() {
         }
         lifecycleScope.launch {
             Transfers.state
-                .map { it.phase to (it.done to (it.pending to (it.activeBytes / (256 * 1024)))) }
+                .map(TransferNotice::of)
                 .distinctUntilChanged()
                 .conflate()
                 .collect {
-                    notify(notification(Transfers.state.value))
+                    notify(notification(it))
                     // Stay well under the NotificationManager rate limit.
                     delay(NOTIFY_MIN_INTERVAL_MS)
                 }
@@ -110,6 +106,8 @@ class DownloadService : LifecycleService() {
         releaseLocks()
         CameraSession.release(OWNER)
         super.onDestroy()
+        // An update already on its way could have re-posted it after stopSelf().
+        getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
     }
 
     // -- notification -------------------------------------------------------------
@@ -123,8 +121,7 @@ class DownloadService : LifecycleService() {
     private fun notify(n: Notification) =
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
 
-    private fun notification(s: TransferState): Notification {
-        val notice = TransferNotice.of(s)
+    private fun notification(notice: TransferNotice): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

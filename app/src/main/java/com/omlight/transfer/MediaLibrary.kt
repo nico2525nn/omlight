@@ -1,15 +1,18 @@
 package com.omlight.transfer
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import com.omlight.opc.CamEntry
+import com.omlight.opc.Diag
 import com.omlight.opc.tolerate
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 
 /**
  * The phone side: publishing verified files into MediaStore
@@ -20,10 +23,18 @@ class MediaLibrary(ctx: Context) {
 
     private val resolver = ctx.applicationContext.contentResolver
 
-    /** Copy a verified staging file into MediaStore. Throws on any mismatch. */
+    /**
+     * Copy a verified staging file into MediaStore. Throws on any mismatch.
+     * A no-op when the very same file is already there: the app was killed
+     * after writing it but before recording that.
+     */
     fun publish(tmp: File, item: DlItem) {
         val movie = CamEntry.isMoviePath(item.path)
         val collection = collectionFor(movie)
+        if (alreadyThere(collection, tmp, item)) {
+            Diag.warn("${item.name}: already saved, not saving it again")
+            return
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName(collection, item.name))
             put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(item.name))
@@ -71,6 +82,48 @@ class MediaLibrary(ctx: Context) {
         return history.filter { (it.name to it.sizeBytes) in present }.map { it.path }.toSet()
     }
 
+    /** Same name, size and content in our folder. */
+    private fun alreadyThere(collection: Uri, tmp: File, item: DlItem): Boolean {
+        val twins = resolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.SIZE} = ?",
+            arrayOf("%$FOLDER%", tmp.length().toString()),
+            null,
+        )?.use { c ->
+            buildList { while (c.moveToNext()) if (baseName(c.getString(1)) == item.name) add(c.getLong(0)) }
+        }.orEmpty()
+        return twins.any { id ->
+            tolerate("compare with the saved ${item.name}") {
+                resolver.openInputStream(ContentUris.withAppendedId(collection, id))?.use { sameContent(it, tmp) }
+            } ?: false
+        }
+    }
+
+    private fun sameContent(saved: InputStream, tmp: File): Boolean = tmp.inputStream().use { staged ->
+        val a = ByteArray(COMPARE_CHUNK)
+        val b = ByteArray(COMPARE_CHUNK)
+        var same = true
+        while (same) {
+            val n = fill(saved, a)
+            same = n == fill(staged, b) && a.contentEquals(b)
+            if (n < COMPARE_CHUNK) break
+        }
+        same
+    }
+
+    /** Read until [buf] is full or the stream ends; the rest of [buf] is zeroed. */
+    private fun fill(src: InputStream, buf: ByteArray): Int {
+        var n = 0
+        while (n < buf.size) {
+            val r = src.read(buf, n, buf.size - n)
+            if (r < 0) break
+            n += r
+        }
+        buf.fill(0, n)
+        return n
+    }
+
     private fun collectionFor(movie: Boolean): Uri =
         if (movie) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 
@@ -95,6 +148,7 @@ class MediaLibrary(ctx: Context) {
 
     companion object {
         const val FOLDER = "OMLight"
+        private const val COMPARE_CHUNK = 256 * 1024
         private val DUP_SUFFIX = Regex("""^(.*) \(\d+\)(\.[^.]*)?$""")
 
         /** Strip the " (n)" that [uniqueName] adds. */

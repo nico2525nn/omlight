@@ -3,7 +3,7 @@
 OM SYSTEM / OLYMPUS カメラ用の軽量 Wi-Fi アプリ（OI.Share 代替）。
 カメラの Wi-Fi につないで、写真の一覧・保存・リモート撮影ができます。
 
-APK は [Releases](https://github.com/nico2525nn/omlight/releases) から。
+APK は [Releases](https://github.com/nico2525nn/omlight/releases) から。Android 10 以降。
 
 ## できること
 

@@ -37,7 +37,6 @@ object CameraSession {
     val camera: OpcCamera? get() = core.camera
 
     suspend fun connect(ap: ApCredentials? = null) = core.connect(ap)
-    fun connectInBackground(ap: ApCredentials? = null) = core.connectInBackground(ap)
     suspend fun await(connectIfIdle: Boolean = true) = core.await(connectIfIdle = connectIfIdle)
     fun report(cam: OpcCamera, error: Throwable) = core.report(cam, error)
     fun notifyLibraryChanged() = core.notifyLibraryChanged()

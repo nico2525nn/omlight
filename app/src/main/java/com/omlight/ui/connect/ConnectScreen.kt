@@ -1,7 +1,6 @@
 package com.omlight.ui.connect
 
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -130,11 +129,9 @@ fun ConnectScreen(state: SessionState<*>, onConnect: () -> Unit, onJoin: (String
         ) {
             Text(if (failed != null) "再試行" else "接続", style = MaterialTheme.typography.titleMedium)
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            Spacer(Modifier.height(12.dp))
-            TextButton(onClick = { showJoin = true }, enabled = !connecting) {
-                Text("アプリからWi-Fiに参加")
-            }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = { showJoin = true }, enabled = !connecting) {
+            Text("アプリからWi-Fiに参加")
         }
     }
     if (showJoin) {

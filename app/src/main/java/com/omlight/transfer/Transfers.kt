@@ -5,7 +5,9 @@ import androidx.annotation.VisibleForTesting
 import com.omlight.opc.CamMode
 import com.omlight.opc.OpcCamera
 import com.omlight.session.CameraSession
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 
 /**
  * The app's transfer queue: a [TransferEngine] wired to the camera
@@ -25,7 +27,7 @@ object Transfers {
         media = MediaLibrary(ctx)
         downloader = Downloader(ctx.cacheDir, media)
         engine = TransferEngine(
-            journal = SqliteTransferJournal(ctx),
+            journal = SqliteTransferJournal.open(ctx),
             cameras = SessionCameras,
             fetcher = { cam, item, onSaved, onProgress ->
                 downloader.download(cam, item, onSaved) { p -> onProgress(p.bytes, p.total) }
@@ -66,8 +68,9 @@ object Transfers {
 
     /** Forget queued and failed work. */
     fun discard() {
-        engine.discard()
+        // Staging first: with the storage full this makes room for the rest.
         downloader.pruneStaging(all = true)
+        engine.discard()
     }
 
     fun clearHistory() = engine.clearHistory()
@@ -90,8 +93,8 @@ object Transfers {
         override suspend fun awaitReconnect(): OpcCamera? = CameraSession.await(connectIfIdle = false)
 
         // A camera in REC/SHUTTER (shooting) holds the mode.
-        override fun isShooting(cam: OpcCamera): Boolean =
-            cam.gate.mode.value.let { it != null && it != CamMode.PLAY }
+        override fun shooting(cam: OpcCamera): Flow<Boolean> =
+            cam.gate.mode.map { it != null && it != CamMode.PLAY }
 
         override fun report(cam: OpcCamera, error: Throwable) = CameraSession.report(cam, error)
 

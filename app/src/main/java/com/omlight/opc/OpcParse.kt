@@ -70,13 +70,9 @@ object OpcParse {
      * at top level), so both shapes land here. Throws
      * [MalformedReplyException] on a broken document.
      */
-    fun xmlFlat(body: String): Map<String, String> = xmlFlatWithRoot(body).second
-
-    /** [xmlFlat] plus the name of the root element. */
-    private fun xmlFlatWithRoot(body: String): Pair<String?, Map<String, String>> {
+    fun xmlFlat(body: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        if (body.isBlank()) return null to out
-        var root: String? = null
+        if (body.isBlank()) return out
         try {
             val p = newParser()
             p.setInput(body.reader())
@@ -87,7 +83,6 @@ object OpcParse {
                 when (ev) {
                     XmlPullParser.START_TAG -> {
                         depth++
-                        if (depth == 1 && root == null) root = p.name
                         if (depth <= 2) {
                             key = p.name
                             keyDepth = depth
@@ -109,7 +104,7 @@ object OpcParse {
         } catch (e: Exception) {
             throw MalformedReplyException("xml", e)
         }
-        return root to out
+        return out
     }
 
     /** `get_camprop.cgi?com=desc&propname=desclist`. */
@@ -162,21 +157,33 @@ object OpcParse {
     }
 
     /**
-     * `get_caminfo.cgi`, the liveness check. Only a well-formed document
-     * whose root is `<caminfo>` counts as a camera: anything else at the
-     * address (a router page, an error body) is rejected.
+     * `get_caminfo.cgi`, the liveness check. Only a complete document whose
+     * root is `<caminfo>` counts as a camera: anything else at the address
+     * (a router page, an error body) is rejected. Its inside may be sloppy:
+     * the stock app only looks for the two tags.
      */
     fun camInfo(body: String): CameraInfo {
-        val (root, m) = xmlFlatWithRoot(body)
-        if (!root.equals("caminfo", ignoreCase = true)) throw MalformedReplyException("caminfo (root <$root>)")
+        if (!CAMINFO.containsMatchIn(body)) throw MalformedReplyException("caminfo: ${body.take(60)}")
+        val m = flatOrLoose("get_caminfo", body)
         return CameraInfo(model = m["model"].orEmpty(), raw = m)
+    }
+
+    /** [xmlFlat]; from a broken document, just its complete `<name>text</name>` elements (none: throws). */
+    private fun flatOrLoose(cgi: String, body: String): Map<String, String> = try {
+        xmlFlat(body)
+    } catch (e: MalformedReplyException) {
+        val whole = LEAF.findAll(body).associate { it.groupValues[1] to it.groupValues[2].trim() }
+        if (whole.isEmpty()) throw e
+        Diag.warn("$cgi: broken XML, reading what is complete", e)
+        whole
     }
 
     /**
      * `get_commandlist.cgi`. Handles `<cmd1>/<param1>/…` (shipping) and
      * `<cmd>/<param>` (draft), names with or without `.cgi`.
+     * A broken document fails, or with [lenient] yields what came before.
      */
-    fun capabilities(body: String): Capabilities {
+    fun capabilities(body: String, lenient: Boolean = false): Capabilities {
         var version = ""
         val support = LinkedHashSet<String>()
         val commands = LinkedHashMap<String, Capabilities.Command>()
@@ -251,7 +258,8 @@ object OpcParse {
             }
         } catch (e: Exception) {
             // A truncated list would silently turn features off: fail instead.
-            throw MalformedReplyException("commandlist", e)
+            if (!lenient) throw MalformedReplyException("commandlist", e)
+            Diag.warn("commandlist: broken, using the ${commands.size} commands before that", e)
         }
         return Capabilities(version, support, commands)
     }
@@ -268,7 +276,7 @@ object OpcParse {
             Diag.warn("$cgi: non-XML reply taken as OK: ${body.take(40)}")
             return
         }
-        val m = xmlFlat(body)
+        val m = flatOrLoose(cgi, body)
         m["errorcode"]?.let { throw CameraErrorException(cgi, it, body) }
         m["take"]?.let { take ->
             if (!take.equals("ok", ignoreCase = true)) {
@@ -298,6 +306,10 @@ object OpcParse {
         }
         if (open != 0) throw MalformedReplyException("$what (truncated)")
     }
+
+    private val CAMINFO =
+        Regex("""^\uFEFF?\s*(<\?xml[^>]*>)?\s*<caminfo[\s>].*</caminfo>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val LEAF = Regex("""<(\w+)>([^<>]*)</\1>""")
 
     private const val ATTR_HIDDEN = 0x02
     private const val ATTR_SYSTEM = 0x04

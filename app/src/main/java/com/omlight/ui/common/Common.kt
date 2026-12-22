@@ -13,6 +13,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
+import com.omlight.opc.Diag
 import com.omlight.opc.tolerate
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
@@ -79,20 +80,29 @@ object Images {
     suspend fun decode(key: String?, jpeg: ByteArray, degrees: Int, maxEdge: Int): ImageBitmap? {
         key?.let { k -> cache.get("$k@$maxEdge")?.let { return it } }
         return withContext(Dispatchers.Default) {
-            tolerate("decode image") {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
-                val longest = maxOf(bounds.outWidth, bounds.outHeight)
-                if (longest <= 0) return@tolerate null
-                var sample = 1
-                while (longest / (sample * 2) >= maxEdge) sample *= 2
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val raw = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return@tolerate null
-                val deg = if (degrees >= 0) degrees else exifDegrees(jpeg)
-                rotate(raw, deg).asImageBitmap()
+            try {
+                decodeNow(jpeg, degrees, maxEdge)
+            } catch (e: OutOfMemoryError) {
+                // One picture too big for this phone isn't worth the app.
+                Diag.warn("decode image: out of memory", e)
+                null
             }?.also { bmp -> key?.let { cache.put("$it@$maxEdge", bmp) } }
         }
     }
+
+    private fun decodeNow(jpeg: ByteArray, degrees: Int, maxEdge: Int): ImageBitmap? =
+        tolerate("decode image") {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (longest <= 0) return@tolerate null
+            var sample = 1
+            while (longest / (sample * 2) >= maxEdge) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val raw = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return@tolerate null
+            val deg = if (degrees >= 0) degrees else exifDegrees(jpeg)
+            rotate(raw, deg).asImageBitmap()
+        }
 
     fun cached(key: String, maxEdge: Int): ImageBitmap? = cache.get("$key@$maxEdge")
 

@@ -109,6 +109,29 @@ class OpcParseTest {
         OpcParse.camInfo("<html><body>get_caminfo.cgi not found <caminfo</body></html>")
     }
 
+    @Test
+    fun camInfo_toleratesASloppyInside() {
+        // The stock app only looks for the two tags.
+        val info = OpcParse.camInfo("\uFEFF<?xml version=\"1.0\"?>\r\n<caminfo><model>E-X</model><note>A & B</note></caminfo>\r\n")
+        assertEquals("E-X", info.model)
+    }
+
+    @Test(expected = MalformedReplyException::class)
+    fun camInfo_rejectsATruncatedReply() {
+        OpcParse.camInfo("<caminfo><model>E-X</model>")
+    }
+
+    @Test(expected = CameraErrorException::class)
+    fun checkOk_findsTheErrorInBrokenXml() {
+        OpcParse.checkOk("x", "<response><errorcode>12</errorcode><msg>a & b</msg>")
+    }
+
+    @Test
+    fun commandList_lenientKeepsWhatCameBefore() {
+        val c = OpcParse.capabilities("<oishare><cgi name=\"get_imglist\"><http_method type=\"get\"/></cgi><cgi name=\"x", lenient = true)
+        assertTrue(c.has("get_imglist"))
+    }
+
     @Test(expected = MalformedReplyException::class)
     fun commandList_truncatedFails() {
         OpcParse.capabilities("<oishare><cgi name=\"get_imglist\"><http_method type=\"get\">")

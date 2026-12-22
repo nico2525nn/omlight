@@ -55,6 +55,22 @@ class ShootControllersTest {
     }
 
     @Test
+    fun rapidTabFlippingNeverStopsTheNewStream() = runTest {
+        val r = Rig(this)
+        r.live.start(cam)
+        pass()
+        repeat(3) {
+            r.live.stop()
+            r.live.start(cam)
+            pass(50) // the first stream's cleanup takes 500 ms
+        }
+        pass()
+        assertEquals(listOf("live+", "live-", "live+"), cam.log)
+        assertTrue(r.live.on)
+        assertNotNull(r.live.frame)
+    }
+
+    @Test
     fun startWhileStreamingIsANoOp() = runTest {
         val r = Rig(this)
         r.live.start(cam)

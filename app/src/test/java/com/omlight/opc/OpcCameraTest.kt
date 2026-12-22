@@ -33,6 +33,8 @@ class OpcCameraTest {
     private var oneShotRefused = false
     private var caminfoBody = "<caminfo><model>E-M5MarkII</model></caminfo>"
     private var pwoffStatus = 200
+    private var pwoffBody = ""
+    private var brokenCommandLists = 0
 
     private val commandList: String by lazy {
         javaClass.classLoader!!.getResourceAsStream("em5_commandlist.xml")!!.bufferedReader().readText()
@@ -71,9 +73,10 @@ class OpcCameraTest {
         if (r.getHeader("User-Agent") != Opc.USER_AGENT) return MockResponse().setResponseCode(403)
         return when (cgi) {
             "get_connectmode.cgi" -> xml("<?xml version=\"1.0\"?>\n<connectmode>$connectMode</connectmode>")
-            "get_commandlist.cgi" -> xml(commandList)
+            "get_commandlist.cgi" ->
+                if (brokenCommandLists-- > 0) xml(commandList.dropLast(2_000)) else xml(commandList)
             "get_caminfo.cgi" -> xml(caminfoBody)
-            "exec_pwoff.cgi" -> MockResponse().setResponseCode(pwoffStatus)
+            "exec_pwoff.cgi" -> xml(pwoffBody).setResponseCode(pwoffStatus)
             "switch_cammode.cgi", "set_utctimediff.cgi" -> MockResponse()
             "get_imglist.cgi" -> when (url.queryParameter("DIR")) {
                 "/DCIM" -> MockResponse().setBody(
@@ -252,6 +255,21 @@ class OpcCameraTest {
         pwoffStatus = 520
         val r = runCatching { cam.powerOff() }
         assertTrue(r.exceptionOrNull() is HttpStatusException)
+        // Some refusals come as HTTP 200 with an error document.
+        pwoffStatus = 200
+        pwoffBody = "<response><errorcode>1</errorcode></response>"
+        assertTrue(runCatching { cam.powerOff() }.exceptionOrNull() is CameraErrorException)
+        pwoffBody = ""
+        cam.powerOff()
+    }
+
+    @Test
+    fun aCutOffCommandListIsFetchedAgain() {
+        val whole = connect().profile
+        brokenCommandLists = 1
+        assertEquals(whole, connect().profile)
+        brokenCommandLists = 2
+        assertTrue("still connects with what was readable", connect().profile.caps.has("get_imglist"))
     }
 
     @Test

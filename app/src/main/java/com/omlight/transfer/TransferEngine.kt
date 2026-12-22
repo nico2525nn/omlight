@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,7 +53,7 @@ data class TransferState(
     val hasSomething: Boolean get() = pending > 0 || failed.isNotEmpty()
 }
 
-enum class ParkReason { USER, LINK_LOST }
+enum class ParkReason { USER, LINK_LOST, STORAGE_FULL }
 
 /** Where the engine gets its camera ([C]: the app's camera handle). */
 interface TransferCameras<C> {
@@ -62,8 +63,8 @@ interface TransferCameras<C> {
     /** Wait through a reconnect in progress. Never connects on its own: null = no camera. */
     suspend fun awaitReconnect(): C?
 
-    /** The camera is held in a shooting mode (downloads wait for it). */
-    fun isShooting(cam: C): Boolean
+    /** Whether the camera is held in a shooting mode (downloads wait for it). */
+    fun shooting(cam: C): Flow<Boolean>
 
     /** A failure while talking to [cam] (link failures start recovery). */
     fun report(cam: C, error: Throwable)
@@ -178,7 +179,7 @@ class TransferEngine<C>(
         generation++
         parkStrikes.clearAll()
         _state.value = TransferState(done = _state.value.done)
-        journal.saveQueue(emptyList())
+        journal()
     }
 
     fun clearHistory() = journal.clearHistory()
@@ -246,9 +247,10 @@ class TransferEngine<C>(
                         finish(ok = false)
                         continue
                     }
-                    requeueActive()
-                    _state.update { it.copy(phase = TransferPhase.PARKED, parkReason = ParkReason.LINK_LOST) }
+                    requeueActive(park = ParkReason.LINK_LOST)
                 }
+                // Every other file would fail the same way: wait for the user.
+                Outcome.StorageFull -> requeueActive(park = ParkReason.STORAGE_FULL)
             }
         }
         // Work added since the last look stays runnable: the caller goes on.
@@ -262,7 +264,7 @@ class TransferEngine<C>(
         journal()
     }
 
-    private enum class Outcome { Done, Failed, Requeue, LinkLost, NoCamera }
+    private enum class Outcome { Done, Failed, Requeue, LinkLost, NoCamera, StorageFull }
 
     /** One item, dropped the moment the user pauses, parks or discards. */
     private suspend fun attempt(item: DlItem): Outcome = try {
@@ -292,33 +294,42 @@ class TransferEngine<C>(
                 setPhase(TransferPhase.WAITING)
                 cameras.awaitReconnect()
             } ?: return Outcome.NoCamera
-            if (cameras.isShooting(cam)) setPhase(TransferPhase.WAITING)
             try {
-                val speed = SpeedMeter(now)
-                fetcher.fetch(cam, item, onSaved = { journal.markDone(item) }) { bytes, total ->
-                    val bps = speed.sample(bytes)
-                    _state.update {
-                        it.copy(
-                            phase = if (it.phase == TransferPhase.WAITING) TransferPhase.RUNNING else it.phase,
-                            activeBytes = bytes,
-                            activeTotal = total,
-                            speedBps = bps ?: it.speedBps,
-                        )
-                    }
-                }
+                fetch(cam, item)
                 cameras.keepAlive(cam)
                 return Outcome.Done
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Diag.warn("${item.name}: transfer attempt failed", e)
-                if (e is LocalSaveException || !e.isLinkFailure()) return Outcome.Failed
+                if (e is LocalSaveException) return if (e.storageFull) Outcome.StorageFull else Outcome.Failed
+                if (!e.isLinkFailure()) return Outcome.Failed
                 cameras.report(cam, e)
                 if (++linkErrors > MAX_LINK_RETRIES) return Outcome.LinkLost
                 setPhase(TransferPhase.WAITING)
                 delay(1_000L * linkErrors)
             }
         }
+    }
+
+    /** One fetch; shows [TransferPhase.WAITING] while shooting holds the camera. */
+    private suspend fun fetch(cam: C, item: DlItem) = coroutineScope {
+        val shooting = launch {
+            cameras.shooting(cam).collect { if (it) setPhase(TransferPhase.WAITING) }
+        }
+        val speed = SpeedMeter(now)
+        fetcher.fetch(cam, item, onSaved = { journal.markDone(item) }) { bytes, total ->
+            val bps = speed.sample(bytes)
+            _state.update {
+                it.copy(
+                    phase = if (it.phase == TransferPhase.WAITING) TransferPhase.RUNNING else it.phase,
+                    activeBytes = bytes,
+                    activeTotal = total,
+                    speedBps = bps ?: it.speedBps,
+                )
+            }
+        }
+        shooting.cancel()
     }
 
     /** Bytes/s over windows of at least 500 ms; null between samples. */
@@ -356,12 +367,28 @@ class TransferEngine<C>(
     }
 
     private fun finish(ok: Boolean) {
-        _state.update { it.copy(active = null, speedBps = 0, done = it.done + if (ok) 1 else 0) }
+        _state.update {
+            it.copy(
+                active = null,
+                speedBps = 0,
+                done = it.done + if (ok) 1 else 0,
+                // Paused while the last file was being written: nothing left to pause.
+                phase = if (it.queue.isEmpty() && it.phase == TransferPhase.PAUSED) TransferPhase.RUNNING else it.phase,
+            )
+        }
         journal()
     }
 
-    private fun requeueActive() {
-        _state.update { s -> s.copy(queue = listOfNotNull(s.active) + s.queue, active = null, speedBps = 0) }
+    private fun requeueActive(park: ParkReason? = null) {
+        _state.update { s ->
+            s.copy(
+                queue = listOfNotNull(s.active) + s.queue,
+                active = null,
+                speedBps = 0,
+                phase = if (park != null) TransferPhase.PARKED else s.phase,
+                parkReason = park ?: s.parkReason,
+            )
+        }
         journal()
     }
 
@@ -369,10 +396,13 @@ class TransferEngine<C>(
         if (it.phase == TransferPhase.PAUSED || it.phase == TransferPhase.PARKED) it else it.copy(phase = p)
     }
 
-    private fun journal() {
+    /** Reading the state and writing it are one step: a stale write could drop work the UI just added. */
+    private fun journal() = synchronized(journalLock) {
         val s = _state.value
         journal.saveQueue(listOfNotNull(s.active) + s.queue + s.failed)
     }
+
+    private val journalLock = Any()
 
     companion object {
         private const val MAX_LINK_RETRIES = 3

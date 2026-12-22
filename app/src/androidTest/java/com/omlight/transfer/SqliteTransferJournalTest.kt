@@ -99,6 +99,42 @@ class SqliteTransferJournalTest {
     }
 
     @Test
+    fun queueStepsAreStoredIncrementally() {
+        val items = (1..5).map { a.copy(path = "/Q$it.JPG") }
+        val j = journal()
+        // finish one, fail one (moves to the end), add one, insert in the middle, empty
+        val steps = listOf(
+            items, items.drop(1), items.drop(2) + items[1], items.drop(2) + items[1] + a,
+            listOf(items[2], b, items[3]), emptyList(), listOf(b),
+        )
+        for (step in steps) {
+            j.saveQueue(step)
+            assertEquals(step, j.loadQueue())
+        }
+        assertEquals("a second instance sees the same", listOf(b), journal().loadQueue())
+    }
+
+    /** Storage full: nothing throws, memory stays right, and it recovers once there is room. */
+    @Test
+    fun aFullDiskNeverThrows() {
+        val j = journal()
+        j.saveQueue(listOf(b))
+        j.db.setMaximumSize(j.db.pageSize) // no page may be added any more
+        val many = (1..2_000).map { a.copy(path = "/DCIM/100OLYMP/FULL$it.JPG") }
+        j.saveQueue(many)
+        many.forEach(j::markDone)
+        assertTrue("known as saved although the rows didn't fit", many.all(j::isDone))
+        assertTrue("the disk really was full", j.history().size < many.size)
+        j.saveQueue(emptyList())
+        j.clearHistory()
+        assertFalse(j.isDone(many[0]))
+
+        j.db.setMaximumSize(1L shl 30)
+        j.saveQueue(many)
+        assertEquals(many, j.loadQueue())
+    }
+
+    @Test
     fun expiredHistoryIsPrunedOnOpen() {
         val old = System.currentTimeMillis() - 91L * 24 * 3600 * 1000
         ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).edit()

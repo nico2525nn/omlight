@@ -536,8 +536,7 @@ class OpcCamera private constructor(
         suspend fun connect(http: OpcHttp): OpcCamera {
             val info = caminfoWithRetry(http)
             // Old bodies lack these CGIs (HTTP error): unknown, handled by the
-            // profile. A garbled connect mode is reported and treated the same;
-            // a garbled command list fails the connect (it drives every feature).
+            // profile. A garbled connect mode is reported and treated the same.
             val cm = try {
                 OpcParse.xmlFlat(http.text("get_connectmode.cgi"))["connectmode"].orEmpty()
             } catch (e: HttpStatusException) {
@@ -548,7 +547,7 @@ class OpcCamera private constructor(
                 ""
             }
             val caps = try {
-                OpcParse.capabilities(http.text("get_commandlist.cgi"))
+                commandList(http)
             } catch (e: HttpStatusException) {
                 Diag.warn("get_commandlist unavailable", e)
                 Capabilities()
@@ -568,7 +567,19 @@ class OpcCamera private constructor(
         }
 
         /**
-         * A well-formed `<caminfo>` document = a camera answered (see
+         * The command list drives every feature, so a broken one (cut off by
+         * a bad link) is fetched again. Still broken: that's how this body
+         * writes it, and part of the features beats no connection.
+         */
+        private suspend fun commandList(http: OpcHttp): Capabilities = try {
+            OpcParse.capabilities(http.text("get_commandlist.cgi"))
+        } catch (e: MalformedReplyException) {
+            Diag.warn("get_commandlist broken, asking again", e)
+            OpcParse.capabilities(http.text("get_commandlist.cgi"), lenient = true)
+        }
+
+        /**
+         * A complete `<caminfo>` document = a camera answered (see
          * [OpcParse.camInfo]). Stock: 3 tries, 2 s apart.
          */
         private suspend fun caminfoWithRetry(http: OpcHttp): CameraInfo {

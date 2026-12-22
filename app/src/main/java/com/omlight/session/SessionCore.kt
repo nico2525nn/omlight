@@ -130,10 +130,6 @@ class SessionCore<C : Any>(
         }
     }
 
-    fun connectInBackground(ap: ApCredentials? = null) {
-        scope.launch { connect(ap) }
-    }
-
     /**
      * Current camera, waiting through a reconnect in progress. Connects
      * when idle and [connectIfIdle]. Null when no camera is reachable.

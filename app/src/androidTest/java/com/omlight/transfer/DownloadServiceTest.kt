@@ -9,6 +9,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -27,21 +29,10 @@ class DownloadServiceTest {
     // Not granted from here: UiAutomation is one per device and may be in use.
     private val ctx: Context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private class MemoryJournal : TransferJournal {
-        val done = LinkedHashMap<String, DlItem>()
-        @Synchronized override fun isDone(item: DlItem) = item.key in done
-        @Synchronized override fun markDone(item: DlItem) { done[item.key] = item }
-        @Synchronized override fun history() = done.values.toList()
-        @Synchronized override fun forget(items: Collection<DlItem>) { items.forEach { done.remove(it.key) } }
-        @Synchronized override fun clearHistory() = done.clear()
-        override fun saveQueue(items: List<DlItem>) = Unit
-        override fun loadQueue(): List<DlItem> = emptyList()
-    }
-
     private object OneCamera : TransferCameras<String> {
         override val current = "cam"
         override suspend fun awaitReconnect() = current
-        override fun isShooting(cam: String) = false
+        override fun shooting(cam: String): Flow<Boolean> = flowOf(false)
         override fun report(cam: String, error: Throwable) = Unit
         override suspend fun keepAlive(cam: String) = Unit
     }
@@ -54,7 +45,7 @@ class DownloadServiceTest {
     @Before
     fun setUp() {
         appEngine = Transfers.swap(
-            TransferEngine(MemoryJournal(), OneCamera, { _, item, onSaved, onProgress ->
+            TransferEngine(MemoryTransferJournal(), OneCamera, { _, item, onSaved, onProgress ->
                 fetches.incrementAndGet()
                 onProgress(1, item.sizeBytes)
                 gate.await()
@@ -154,6 +145,8 @@ class DownloadServiceTest {
             Transfers.enqueue(ctx, listOf(item(n)))
             await("fetching $n") { fetches.get() > n }
             Transfers.park()
+            // Both ways: the worker sees the park, or only its aftermath.
+            if (n % 2 == 0) await("requeued $n") { Transfers.state.value.active == null }
             Transfers.resume(ctx)
             gate.complete(Unit)
             await("saved $n") { Transfers.state.value.run { pending == 0 } }

@@ -7,6 +7,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -22,26 +24,14 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransferEngineTest {
 
-    private class MemoryJournal : TransferJournal {
-        val done = LinkedHashMap<String, DlItem>()
-        var queue: List<DlItem> = emptyList()
-        override fun isDone(item: DlItem) = item.key in done
-        override fun markDone(item: DlItem) { done[item.key] = item }
-        override fun history() = done.values.toList()
-        override fun forget(items: Collection<DlItem>) { items.forEach { done.remove(it.key) } }
-        override fun clearHistory() = done.clear()
-        override fun saveQueue(items: List<DlItem>) { queue = items }
-        override fun loadQueue() = queue
-    }
-
     /** Camera handle = its name; null [current] = no camera. */
     private class FakeCameras(var current0: String? = "cam") : TransferCameras<String> {
         val reported = ArrayList<Throwable>()
-        var shooting = false
+        val shooting = MutableStateFlow(false)
         override val current: String? get() = current0
         var waitForever = false
         override suspend fun awaitReconnect(): String? = if (waitForever) awaitCancellation() else current0
-        override fun isShooting(cam: String) = shooting
+        override fun shooting(cam: String): Flow<Boolean> = shooting
         override fun report(cam: String, error: Throwable) { reported += error }
         override suspend fun keepAlive(cam: String) = Unit
     }
@@ -49,7 +39,7 @@ class TransferEngineTest {
     private val a = DlItem("/DCIM/100OLYMP/A.JPG", 100)
     private val b = DlItem("/DCIM/100OLYMP/B.JPG", 200)
 
-    private val journal = MemoryJournal()
+    private val journal = MemoryTransferJournal()
     private val cameras = FakeCameras()
 
     /** Per-path behaviour; default saves the file. */
@@ -87,7 +77,7 @@ class TransferEngineTest {
         assertEquals(2, s.done)
         assertEquals(TransferPhase.IDLE, s.phase)
         assertTrue(journal.isDone(a) && journal.isDone(b))
-        assertTrue("queue journal emptied", journal.queue.isEmpty())
+        assertTrue("queue journal emptied", journal.loadQueue().isEmpty())
     }
 
     @Test
@@ -113,7 +103,7 @@ class TransferEngineTest {
         assertEquals(listOf(a), s.failed)
         assertEquals(1, s.done)
         assertEquals("failed work left: parked", TransferPhase.PARKED, s.phase)
-        assertTrue("failed items stay journaled", a in journal.queue)
+        assertTrue("failed items stay journaled", a in journal.loadQueue())
     }
 
     @Test
@@ -167,7 +157,7 @@ class TransferEngineTest {
     }
 
     @Test
-    fun pauseMidTransferRequeuesTheItem() = runTest {
+    fun pauseMidTransferRequeuesAndResumes() = runTest {
         val gate = CompletableDeferred<Unit>()
         behaviour[a.path] = { gate.await() }
         val e = engine()
@@ -175,11 +165,66 @@ class TransferEngineTest {
         val worker = launch { e.run() }
         runCurrent()
         assertEquals(a, e.state.value.active)
-        e.park()
+        e.pause()
         runCurrent()
-        worker.join()
         assertEquals(listOf(a), e.state.value.queue)
+        assertEquals(TransferPhase.PAUSED, e.state.value.phase)
         assertFalse(journal.isDone(a))
+        gate.complete(Unit)
+        e.unpause()
+        worker.join()
+        assertTrue(journal.isDone(a))
+    }
+
+    @Test
+    fun pausingDuringTheLastWriteLeavesNothingToPause() = runTest {
+        behaviour[a.path] = { withContext(NonCancellable) { delay(1_000); journal.markDone(a) } }
+        val e = engine()
+        e.enqueue(listOf(a))
+        val worker = launch { e.run() }
+        runCurrent()
+        e.pause()
+        worker.join()
+        assertEquals("not stuck in a pause with 0 files", 1_000, testScheduler.currentTime)
+        assertEquals(TransferPhase.IDLE, e.state.value.phase)
+        assertEquals(1, e.state.value.done)
+    }
+
+    @Test
+    fun fullStorageParksAtOnceAndSaysWhy() = runTest {
+        behaviour[a.path] = { throw LocalSaveException(a.name, IOException("ENOSPC"), storageFull = true) }
+        val e = engine()
+        e.enqueue(listOf(a, b))
+        e.run()
+        var s = e.state.value
+        assertEquals(ParkReason.STORAGE_FULL, s.parkReason)
+        assertEquals("nothing is lost or marked failed", listOf(a, b), s.queue)
+        assertTrue("the camera link is not to blame", cameras.reported.isEmpty())
+        behaviour.clear()
+        e.resume()
+        e.run()
+        s = e.state.value
+        assertEquals(2, s.done)
+    }
+
+    @Test
+    fun shootingShowsAsWaitingUntilBytesFlowAgain() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        behaviour[a.path] = { gate.await() }
+        behaviour[b.path] = { delay(1_000) }
+        val e = engine()
+        e.enqueue(listOf(a, b))
+        val worker = launch { e.run() }
+        runCurrent()
+        assertEquals(TransferPhase.RUNNING, e.state.value.phase)
+        cameras.shooting.value = true
+        runCurrent()
+        assertEquals(TransferPhase.WAITING, e.state.value.phase)
+        cameras.shooting.value = false
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(TransferPhase.RUNNING, e.state.value.phase)
+        worker.join()
     }
 
     @Test
@@ -195,7 +240,7 @@ class TransferEngineTest {
         worker.join()
         val s = e.state.value
         assertTrue(s.queue.isEmpty() && s.active == null && s.failed.isEmpty())
-        assertTrue(journal.queue.isEmpty())
+        assertTrue(journal.loadQueue().isEmpty())
     }
 
     @Test
@@ -259,7 +304,7 @@ class TransferEngineTest {
 
     @Test
     fun restoreParksLeftoversThatAreNotSaved() = runTest {
-        journal.queue = listOf(a, b)
+        journal.saveQueue(listOf(a, b))
         journal.markDone(a)
         val e = engine()
         e.restore()

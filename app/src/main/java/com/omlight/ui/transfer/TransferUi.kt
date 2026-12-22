@@ -53,7 +53,11 @@ private fun headline(s: TransferState): String? = when {
     s.phase == TransferPhase.WAITING -> "カメラを待っています"
     s.phase == TransferPhase.PAUSED -> "一時停止中 ・ 残り${s.pending}件"
     s.phase == TransferPhase.PARKED && s.pending > 0 ->
-        if (s.parkReason == ParkReason.LINK_LOST) "接続が切れました ・ 残り${s.pending}件" else "保存を中断中 ・ 残り${s.pending}件"
+        when (s.parkReason) {
+            ParkReason.LINK_LOST -> "接続が切れました"
+            ParkReason.STORAGE_FULL -> "空き容量が足りません"
+            ParkReason.USER, null -> "保存を中断中"
+        } + " ・ 残り${s.pending}件"
     s.failed.isNotEmpty() -> "${s.failed.size}件を保存できませんでした"
     else -> null
 }
@@ -86,7 +90,13 @@ fun TransferPill(s: TransferState, onOpen: () -> Unit, modifier: Modifier = Modi
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Text(text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false), // the button keeps its width
+            )
             Spacer(Modifier.width(8.dp))
             when {
                 s.isWorking -> FilledTonalIconButton(onClick = Transfers::pause, shapes = IconButtonDefaults.shapes()) {

@@ -7,8 +7,11 @@ import com.omlight.opc.ShootingCamera
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The liveview stream: at most one, restarts wait for the old one's cleanup. */
 class LiveviewController<C : ShootingCamera>(
@@ -31,8 +34,10 @@ class LiveviewController<C : ShootingCamera>(
         if (prev != null && prev.isActive) return
         job = scope.launch {
             // A stopping stream still sends `stopliveview`: let it finish
-            // first so it can't kill the stream we're about to start.
-            prev?.join()
+            // first so it can't kill the stream we're about to start. Even
+            // when we are cancelled meanwhile: the next start waits for us only.
+            withContext(NonCancellable) { prev?.join() }
+            ensureActive()
             on = true
             failed = false
             try {
