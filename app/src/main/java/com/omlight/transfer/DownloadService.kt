@@ -17,6 +17,7 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.omlight.MainActivity
 import com.omlight.R
+import com.omlight.opc.tolerate
 import com.omlight.session.CameraSession
 import com.omlight.ui.common.formatSpeed
 import kotlinx.coroutines.Job
@@ -56,7 +57,7 @@ class DownloadService : LifecycleService() {
             // The wake lock has a safety timeout; renew it for long queues.
             while (true) {
                 delay(WAKE_RENEW_MS)
-                runCatching { wakeLock?.acquire(WAKE_TIMEOUT_MS) }
+                tolerate("renew wake lock") { wakeLock?.acquire(WAKE_TIMEOUT_MS) }
             }
         }
         lifecycleScope.launch {
@@ -162,8 +163,9 @@ class DownloadService : LifecycleService() {
 
     // -- locks -------------------------------------------------------------------------
 
+    // Locks only help throughput; a refused one is reported, not fatal.
     private fun acquireLocks() {
-        runCatching {
+        tolerate("acquire wake lock") {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "omlight:transfer")
                 .apply {
@@ -171,7 +173,7 @@ class DownloadService : LifecycleService() {
                     acquire(WAKE_TIMEOUT_MS)
                 }
         }
-        runCatching {
+        tolerate("acquire Wi-Fi lock") {
             // HIGH_PERF does nothing from Android 14 on; LOW_LATENCY (10+)
             // keeps Wi-Fi power save off at least while the app is visible.
             @Suppress("DEPRECATION")
@@ -190,8 +192,8 @@ class DownloadService : LifecycleService() {
     }
 
     private fun releaseLocks() {
-        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
-        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        tolerate("release wake lock") { wakeLock?.takeIf { it.isHeld }?.release() }
+        tolerate("release Wi-Fi lock") { wifiLock?.takeIf { it.isHeld }?.release() }
         wakeLock = null
         wifiLock = null
     }

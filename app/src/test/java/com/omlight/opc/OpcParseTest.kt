@@ -84,9 +84,44 @@ class OpcParseTest {
     }
 
     @Test
-    fun xmlFlat_toleratesGarbage() {
-        assertTrue(OpcParse.xmlFlat("not xml at all").isEmpty())
+    fun xmlFlat_emptyBodyIsEmpty() {
         assertTrue(OpcParse.xmlFlat("").isEmpty())
+    }
+
+    @Test(expected = MalformedReplyException::class)
+    fun xmlFlat_rejectsBrokenXml() {
+        OpcParse.xmlFlat("<response><result>ok</response>")
+    }
+
+    @Test
+    fun camInfo_acceptsCaminfoRoot() {
+        assertEquals("E-M5MarkII", OpcParse.camInfo("<?xml version=\"1.0\"?><caminfo><model>E-M5MarkII</model></caminfo>").model)
+    }
+
+    @Test(expected = MalformedReplyException::class)
+    fun camInfo_rejectsOtherDocuments() {
+        // Some other device at the address answering XML is not a camera.
+        OpcParse.camInfo("<response><status>ok</status></response>")
+    }
+
+    @Test(expected = MalformedReplyException::class)
+    fun camInfo_rejectsHtmlMentioningCaminfo() {
+        OpcParse.camInfo("<html><body>get_caminfo.cgi not found <caminfo</body></html>")
+    }
+
+    @Test(expected = MalformedReplyException::class)
+    fun commandList_truncatedFails() {
+        OpcParse.capabilities("<oishare><cgi name=\"get_imglist\"><http_method type=\"get\">")
+    }
+
+    @Test
+    fun checkOk_plainTextIsAnAck() {
+        OpcParse.checkOk("x", "OK")
+    }
+
+    @Test(expected = MalformedReplyException::class)
+    fun checkOk_brokenXmlFails() {
+        OpcParse.checkOk("x", "<response><errorcode>1</response>")
     }
 
     @Test

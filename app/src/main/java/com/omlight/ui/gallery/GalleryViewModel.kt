@@ -16,6 +16,7 @@ import com.omlight.opc.MovieMeta
 import com.omlight.opc.OpcCamera
 import com.omlight.opc.Thumb
 import com.omlight.opc.UnsupportedException
+import com.omlight.opc.tolerate
 import com.omlight.session.CameraSession
 import com.omlight.session.SessionState
 import com.omlight.transfer.DlItem
@@ -225,13 +226,13 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun aspectOf(t: Thumb): Float = runCatching {
+    private fun aspectOf(t: Thumb): Float = tolerate("thumbnail bounds") {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(t.jpeg, 0, t.jpeg.size, o)
         if (o.outWidth <= 0 || o.outHeight <= 0) return 4f / 3f
         val a = o.outWidth.toFloat() / o.outHeight
         (if (t.degrees == 90 || t.degrees == 270) 1f / a else a).coerceIn(0.25f, 4f)
-    }.getOrDefault(4f / 3f)
+    } ?: DEFAULT_ASPECT
 
     fun stepZoom(dir: Int) {
         val v = (zoom + dir).coerceIn(0, ROW_HEIGHTS_DP.size - 1)
@@ -282,7 +283,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val jpeg = preview(entry.path)
         return withContext(Dispatchers.IO) {
             val movie = if (entry.isMovie) cam.movieMeta(entry.path, thumbs[entry.path]) else null
-            val info = runCatching { cam.photoInfo(entry.path, jpeg) }.getOrDefault(PhotoInfo())
+            val info = tolerate("photo info") { cam.photoInfo(entry.path, jpeg) } ?: PhotoInfo()
             val hist = jpeg?.let { Histogram.of(it) }
             FileDetails(info, hist, movie, loading = false)
         }
@@ -330,6 +331,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                CameraSession.report(cam, e)
                 Messages.show("解除できませんでした")
             }
         }

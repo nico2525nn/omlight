@@ -129,12 +129,15 @@ class OpcHttp(
 
     /**
      * Fire a request whose success kills the link (power off, reboot).
-     * Transport errors are the expected outcome and are swallowed.
+     * A dropped link is the expected outcome; a camera refusal (HTTP
+     * error) is not, and propagates.
      */
     suspend fun fireAndForget(cgi: String, vararg params: Pair<String, String>) {
         try {
             open(cgi, params.toList()).close()
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            if (!e.isLinkFailure()) throw e
+            Diag.warn("$cgi: link dropped (expected)", e)
         }
     }
 
@@ -159,8 +162,10 @@ class OpcHttp(
 
     /** Non-2xx: keep the `<errorcode>` the body may carry (stock reads it too). */
     private suspend fun statusError(cgi: String, r: Response): HttpStatusException = r.use {
-        val body = withContext(Dispatchers.IO) { runCatching { it.peekBody(4096).string() }.getOrDefault("") }
-        HttpStatusException(cgi, it.code, OpcParse.xmlFlat(body)["errorcode"])
+        val body = withContext(Dispatchers.IO) { tolerate("$cgi error body read") { it.peekBody(4096).string() }.orEmpty() }
+        // Error bodies may be HTML; a missing errorcode is fine.
+        val code = if (body.isBlank()) null else tolerate("$cgi error body") { OpcParse.xmlFlat(body)["errorcode"] }
+        HttpStatusException(cgi, it.code, code)
     }
 
     private suspend fun <T> busyRetry(block: suspend () -> T): T {
@@ -193,7 +198,7 @@ private suspend fun Response.bodyString(): String =
 
 /** Suspend until the call answers; cancellation cancels the call. */
 suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { runCatching { cancel() } }
+    cont.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
             cont.resume(response) { _, r, _ -> r.close() }

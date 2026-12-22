@@ -8,11 +8,14 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.omlight.opc.CamProp
+import com.omlight.opc.CameraErrorException
 import com.omlight.opc.CameraProfile
 import com.omlight.opc.HttpStatusException
 import com.omlight.opc.OpcCamera
 import com.omlight.opc.TakeFailedException
+import com.omlight.opc.UnsupportedException
 import com.omlight.opc.isLinkFailure
+import com.omlight.opc.tolerate
 import com.omlight.session.CameraSession
 import com.omlight.session.SessionState
 import com.omlight.ui.common.Messages
@@ -142,7 +145,7 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
             busy = true
             try {
                 takeOne(cam, at)
-                lastShot = runCatching { cam.lastShot() }.getOrNull() ?: lastShot
+                lastShot = tolerate("last shot preview") { cam.lastShot() } ?: lastShot
                 CameraSession.notifyLibraryChanged()
             } catch (e: CancellationException) {
                 throw e
@@ -231,7 +234,11 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (start) Messages.show("このレンズはズーム操作に対応していません")
+                // Only a refusal means "this lens can't"; a dropped link is reported as such.
+                if (start && (e is UnsupportedException || e is CameraErrorException)) {
+                    Messages.show("このレンズはズーム操作に対応していません")
+                }
+                CameraSession.report(cam, e)
             }
         }
     }
@@ -245,6 +252,7 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                CameraSession.report(cam, e)
                 Messages.show("セルフタイマーを切り替えられませんでした")
             }
         }
@@ -269,6 +277,7 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                CameraSession.report(cam, e)
                 Messages.show("インターバル撮影を中断しました: ${shootError(e)}")
             } finally {
                 intervalLeft = 0
@@ -285,7 +294,7 @@ class ShootViewModel(app: Application) : AndroidViewModel(app) {
     fun loadProps() {
         val cam = camera ?: return
         viewModelScope.launch {
-            props = runCatching { cam.props() }.getOrDefault(emptyList())
+            props = tolerate("camera properties") { cam.props() } ?: emptyList()
         }
     }
 

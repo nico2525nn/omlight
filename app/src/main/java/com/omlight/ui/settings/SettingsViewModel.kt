@@ -39,6 +39,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                CameraSession.report(cam, e)
                 Messages.show("スロットを切り替えられませんでした")
             }
         }
@@ -48,7 +49,16 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         val cam = CameraSession.camera ?: return
         Transfers.parkIfPending(getApplication())
         viewModelScope.launch {
-            cam.powerOff()
+            try {
+                cam.powerOff()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Refused: the camera is still on and connected.
+                CameraSession.report(cam, e)
+                Messages.show("カメラの電源を切れませんでした")
+                return@launch
+            }
             CameraSession.disconnect(graceful = false)
             Messages.show("カメラの電源を切りました")
         }

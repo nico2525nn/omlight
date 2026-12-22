@@ -1,6 +1,7 @@
 package com.omlight.ui.gallery
 
 import android.content.Context
+import com.omlight.opc.Diag
 import com.omlight.opc.Thumb
 import java.io.File
 import java.security.MessageDigest
@@ -36,7 +37,8 @@ class ThumbStore(ctx: Context) {
                 val (ms, msec, big) = movFor(path, size)
                 Thumb(f.readBytes(), deg, ms, msec, big)
             } else null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diag.warn("thumb cache read", e)
             null
         }
     }
@@ -62,7 +64,9 @@ class ThumbStore(ctx: Context) {
                 mc.delete()
             }
             evictIfNeeded()
-        } catch (_: Exception) { /* cache is best-effort */ }
+        } catch (e: Exception) {
+            Diag.warn("thumb cache write", e) // best-effort: next visit refetches
+        }
     }
 
     private fun movFor(path: String, size: Long): Triple<String?, Int?, Boolean> {
@@ -72,7 +76,8 @@ class ThumbStore(ctx: Context) {
             val parts = raw.split("|")
             val sizeOk = parts.getOrNull(0)?.takeIf { it.matches(Regex("""\d+x\d+""")) }
             Triple(sizeOk, parts.getOrNull(1)?.toIntOrNull(), parts.getOrNull(2) == "1")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diag.warn("thumb cache read", e)
             Triple(null, null, false)
         }
     }
@@ -80,7 +85,9 @@ class ThumbStore(ctx: Context) {
     fun clear() {
         try {
             dir.listFiles()?.forEach { it.delete() }
-        } catch (_: Exception) { /* ignore */ }
+        } catch (e: Exception) {
+            Diag.warn("thumb cache clear", e)
+        }
     }
 
     private fun fileFor(path: String, size: Long): File =
@@ -101,7 +108,8 @@ class ThumbStore(ctx: Context) {
     private fun evictIfNeeded() {
         val files = try {
             dir.listFiles { f -> f.extension == "jpg" }.orEmpty()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diag.warn("thumb cache read", e)
             return
         }
         val total = files.sumOf { it.length() }
@@ -116,9 +124,9 @@ class ThumbStore(ctx: Context) {
             if (kept <= target && total - freed <= MAX_BYTES) break
             freed += f.length()
             kept--
-            runCatching { f.delete() }
-            runCatching { File(dir, f.nameWithoutExtension + ".rot").delete() }
-            runCatching { File(dir, f.nameWithoutExtension + ".mov").delete() }
+            f.delete()
+            File(dir, f.nameWithoutExtension + ".rot").delete()
+            File(dir, f.nameWithoutExtension + ".mov").delete()
         }
     }
 

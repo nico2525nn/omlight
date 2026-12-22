@@ -13,6 +13,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.exifinterface.media.ExifInterface
+import com.omlight.opc.tolerate
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -91,24 +92,24 @@ object Images {
     suspend fun decode(key: String?, jpeg: ByteArray, degrees: Int, maxEdge: Int): ImageBitmap? {
         key?.let { k -> cache.get("$k@$maxEdge")?.let { return it } }
         return withContext(Dispatchers.Default) {
-            runCatching {
+            tolerate("decode image") {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
                 val longest = maxOf(bounds.outWidth, bounds.outHeight)
-                if (longest <= 0) return@runCatching null
+                if (longest <= 0) return@tolerate null
                 var sample = 1
                 while (longest / (sample * 2) >= maxEdge) sample *= 2
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val raw = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return@runCatching null
+                val raw = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return@tolerate null
                 val deg = if (degrees >= 0) degrees else exifDegrees(jpeg)
                 rotate(raw, deg).asImageBitmap()
-            }.getOrNull()?.also { bmp -> key?.let { cache.put("$it@$maxEdge", bmp) } }
+            }?.also { bmp -> key?.let { cache.put("$it@$maxEdge", bmp) } }
         }
     }
 
     fun cached(key: String, maxEdge: Int): ImageBitmap? = cache.get("$key@$maxEdge")
 
-    fun exifDegrees(jpeg: ByteArray): Int = runCatching {
+    fun exifDegrees(jpeg: ByteArray): Int = tolerate("EXIF orientation") {
         when (ExifInterface(ByteArrayInputStream(jpeg)).getAttributeInt(
             ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
         )) {
@@ -117,7 +118,7 @@ object Images {
             ExifInterface.ORIENTATION_ROTATE_270 -> 270
             else -> 0
         }
-    }.getOrDefault(0)
+    } ?: 0
 
     private fun rotate(b: Bitmap, deg: Int): Bitmap {
         if (deg == 0) return b

@@ -1,6 +1,7 @@
 package com.omlight.transfer
 
 import com.omlight.media.FileSniff
+import com.omlight.opc.Diag
 import com.omlight.opc.HttpStatusException
 import com.omlight.opc.OpcCamera
 import com.omlight.opc.OpcException
@@ -138,7 +139,8 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
         val head = ByteArray(64)
         val n = FileInputStream(tmp).use { it.read(head) }
         n > 0 && sniffOk(item, head.copyOf(n))
-    } catch (_: IOException) {
+    } catch (e: IOException) {
+        Diag.warn("${item.name}: staging file unreadable", e)
         false
     }
 
@@ -161,7 +163,7 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
         val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
         cacheDir.listFiles { f -> f.name.startsWith("dl_") && f.name.endsWith(".tmp") }
             ?.filter { all || it.lastModified() < cutoff }
-            ?.forEach { runCatching { it.delete() } }
+            ?.forEach { if (!it.delete()) Diag.warn("could not delete ${it.name}") }
     }
 
     private class BadBytes(msg: String) : OpcException(msg)

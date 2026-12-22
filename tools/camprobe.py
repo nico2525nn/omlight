@@ -30,7 +30,6 @@ import urllib.parse
 import urllib.request
 
 UA_DEFAULT = "OI.Share v2"
-UA_SPEC = "OlympusCameraKit"
 HOST_DEFAULT = "192.168.0.10"
 
 
@@ -70,33 +69,18 @@ class Cam:
                 body = b""
             return e.code, dict((e.headers or {}).items()), body
 
-    def probe_ua(self) -> str:
-        """Try both UAs; return the working one. Cameras may go silent
-        (timeout) instead of answering 4xx on the wrong UA."""
-        for ua in (self.ua, UA_SPEC if self.ua == UA_DEFAULT else UA_DEFAULT):
-            self.log(f"--- UA try: {ua} ---")
-            old, self.ua = self.ua, ua
-            try:
-                st, _, body = self.get("/get_connectmode.cgi")
-                if st == 200 and body.strip():
-                    self.log(f"UA OK: {ua} ({len(body)}B)")
-                    self.save(f"connectmode-{_slug(ua)}.xml", body)
-                    return ua
-                self.log(f"UA {ua}: HTTP {st} {len(body)}B")
-            except Exception as e:
-                self.log(f"UA {ua}: {type(e).__name__}: {e}")
-                self.ua = old
-        raise SystemExit("no UA answered; is the camera Wi-Fi joined?")
-
     # -- handshake ------------------------------------------------------
 
     def handshake(self):
+        # Stock OI.Share order: caminfo (liveness) -> connectmode -> commandlist.
+        st, _, body = self.get("/get_caminfo.cgi")
+        self.log(f"caminfo: HTTP {st} ({len(body)}B)")
+        if st != 200 or b"<caminfo" not in body:
+            raise SystemExit("no camera answered get_caminfo; is the camera Wi-Fi joined?")
+        self.save("caminfo.xml", body)
         st, _, body = self.get("/get_connectmode.cgi")
         self.log(f"connectmode: HTTP {st}: {body[:120]!r}")
         self.save("connectmode.xml", body)
-        st, _, body = self.get("/get_caminfo.cgi")
-        self.log(f"caminfo: HTTP {st} ({len(body)}B)")
-        self.save("caminfo.xml", body)
         st, _, body = self.get("/get_commandlist.cgi")
         self.log(f"commandlist: HTTP {st} ({len(body)}B)")
         self.save("commandlist.xml", body)
@@ -264,8 +248,8 @@ class Cam:
             try:
                 self.get("/exec_takemisc.cgi", {"com": "stopliveview"})
                 self.get("/switch_cammode.cgi", {"mode": "play"})
-            except Exception:
-                pass
+            except Exception as e:
+                self.log(f"liveview cleanup: {type(e).__name__}: {e}")
             rx.close()
         self.log(f"liveview: saved {got}/{nframes} frames")
 
@@ -301,7 +285,6 @@ def main():
     cam = Cam(args.host, args.ua, outdir)
     cam.log(f"OMLight probe -> {outdir} host={args.host}")
     try:
-        cam.probe_ua()
         cam.handshake()
         cam.playback()
         cam.record(args.deep)

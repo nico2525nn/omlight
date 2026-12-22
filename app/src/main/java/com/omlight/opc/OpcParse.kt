@@ -16,12 +16,15 @@ object OpcParse {
     // -- get_imglist.cgi -------------------------------------------------------
     // "VER_100\r\n" then "<dir>,<file>,<size>,<attr>,<date>,<time>" lines.
 
-    fun imgList(body: String): List<CamEntry> =
-        body.lineSequence()
+    fun imgList(body: String): List<CamEntry> {
+        val lines = body.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("VER_") }
-            .mapNotNull(::entry)
             .toList()
+        val entries = lines.mapNotNull(::entry)
+        if (entries.size < lines.size) Diag.warn("imglist: skipped ${lines.size - entries.size} unreadable line(s)")
+        return entries
+    }
 
     private fun entry(line: String): CamEntry? {
         val p = line.split(',')
@@ -64,22 +67,27 @@ object OpcParse {
     /**
      * Depth-1 and depth-2 text elements as name -> text. Shipping bodies
      * often omit the `<response>` wrapper (`<connectmode>private</connectmode>`
-     * at top level), so both shapes land here.
+     * at top level), so both shapes land here. Throws
+     * [MalformedReplyException] on a broken document.
      */
-    fun xmlFlat(body: String): Map<String, String> {
+    fun xmlFlat(body: String): Map<String, String> = xmlFlatWithRoot(body).second
+
+    /** [xmlFlat] plus the name of the root element. */
+    private fun xmlFlatWithRoot(body: String): Pair<String?, Map<String, String>> {
         val out = LinkedHashMap<String, String>()
-        if (body.isBlank()) return out
+        if (body.isBlank()) return null to out
+        var root: String? = null
         try {
             val p = newParser()
             p.setInput(body.reader())
             var depth = 0
             var key: String? = null
             var keyDepth = 0
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
+            p.events("xml") { ev ->
                 when (ev) {
                     XmlPullParser.START_TAG -> {
                         depth++
+                        if (depth == 1 && root == null) root = p.name
                         if (depth <= 2) {
                             key = p.name
                             keyDepth = depth
@@ -97,12 +105,11 @@ object OpcParse {
                         depth--
                     }
                 }
-                ev = p.next()
             }
-        } catch (_: Exception) {
-            // Malformed: keep what parsed.
+        } catch (e: Exception) {
+            throw MalformedReplyException("xml", e)
         }
-        return out
+        return root to out
     }
 
     /** `get_camprop.cgi?com=desc&propname=desclist`. */
@@ -116,8 +123,7 @@ object OpcParse {
             var value: String? = null
             var enum: String? = null
             var cur: String? = null
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
+            p.events("camprop") { ev ->
                 when (ev) {
                     XmlPullParser.START_TAG -> {
                         cur = p.name
@@ -148,15 +154,21 @@ object OpcParse {
                         cur = null
                     }
                 }
-                ev = p.next()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            throw MalformedReplyException("camprop", e)
         }
         return out
     }
 
+    /**
+     * `get_caminfo.cgi`, the liveness check. Only a well-formed document
+     * whose root is `<caminfo>` counts as a camera: anything else at the
+     * address (a router page, an error body) is rejected.
+     */
     fun camInfo(body: String): CameraInfo {
-        val m = xmlFlat(body)
+        val (root, m) = xmlFlatWithRoot(body)
+        if (!root.equals("caminfo", ignoreCase = true)) throw MalformedReplyException("caminfo (root <$root>)")
         return CameraInfo(model = m["model"].orEmpty(), raw = m)
     }
 
@@ -192,8 +204,7 @@ object OpcParse {
                 vals.lastOrNull()?.nested?.add(tree) ?: top.add(tree)
             }
 
-            var ev = p.eventType
-            while (ev != XmlPullParser.END_DOCUMENT) {
+            p.events("commandlist") { ev ->
                 when (ev) {
                     XmlPullParser.START_TAG -> {
                         val tag = p.name
@@ -237,10 +248,10 @@ object OpcParse {
                         }
                     }
                 }
-                ev = p.next()
             }
-        } catch (_: Exception) {
-            // Partial document is still useful.
+        } catch (e: Exception) {
+            // A truncated list would silently turn features off: fail instead.
+            throw MalformedReplyException("commandlist", e)
         }
         return Capabilities(version, support, commands)
     }
@@ -252,6 +263,11 @@ object OpcParse {
      */
     fun checkOk(cgi: String, body: String) {
         if (body.isBlank()) return
+        if (!body.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith('<')) {
+            // Refusals always come as XML; plain text is an (old-firmware) ACK.
+            Diag.warn("$cgi: non-XML reply taken as OK: ${body.take(40)}")
+            return
+        }
         val m = xmlFlat(body)
         m["errorcode"]?.let { throw CameraErrorException(cgi, it, body) }
         m["take"]?.let { take ->
@@ -262,6 +278,25 @@ object OpcParse {
         }
         val r = m["result"]
         if (r != null && !r.equals("ok", ignoreCase = true)) throw CameraErrorException(cgi, null, body)
+    }
+
+    /**
+     * Walk the document. Android's kxml reaches END_DOCUMENT on a body cut
+     * off mid-element without complaint, so open elements are counted and
+     * a truncated document fails.
+     */
+    private inline fun XmlPullParser.events(what: String, onEvent: (Int) -> Unit) {
+        var open = 0
+        var ev = eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            when (ev) {
+                XmlPullParser.START_TAG -> open++
+                XmlPullParser.END_TAG -> open--
+            }
+            onEvent(ev)
+            ev = next()
+        }
+        if (open != 0) throw MalformedReplyException("$what (truncated)")
     }
 
     private const val ATTR_HIDDEN = 0x02

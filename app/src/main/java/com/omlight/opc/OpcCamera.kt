@@ -14,15 +14,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -93,8 +93,7 @@ class OpcCamera private constructor(
             }
         }
         if (profile.isOneTime && caps.has("get_rsvimglist")) {
-            runCatching { OpcParse.imgList(http.text("get_rsvimglist.cgi")) }
-                .getOrDefault(emptyList())
+            (tolerate("get_rsvimglist") { OpcParse.imgList(http.text("get_rsvimglist.cgi")) } ?: emptyList())
                 .filterNot { it.isDirectory }
                 .forEach { out.putIfAbsent(it.path, it) }
         }
@@ -134,7 +133,8 @@ class OpcCamera private constructor(
         if (caps.has("get_resizeimg_witherr")) {
             try {
                 return@with http.bytes("get_resizeimg_witherr.cgi", "DIR" to path, "size" to size).first
-            } catch (_: OpcException) {
+            } catch (e: OpcException) {
+                Diag.warn("get_resizeimg_witherr refused, trying get_resizeimg", e)
             }
         }
         http.bytes("get_resizeimg.cgi", "DIR" to path, "size" to size).first
@@ -147,16 +147,16 @@ class OpcCamera private constructor(
      */
     suspend fun photoInfo(path: String, preview: ByteArray?): PhotoInfo = gate.with(CamMode.PLAY) {
         var info = preview?.let { PhotoInfoParse.fromJpeg(it).withoutSize() } ?: PhotoInfo()
-        val cgi = if (!caps.has("get_exif")) PhotoInfo() else runCatching {
+        val cgi = if (!caps.has("get_exif")) PhotoInfo() else tolerate("get_exif") {
             val (bytes, _) = http.bytes("get_exif.cgi", "DIR" to path)
             when {
                 bytes.isEmpty() || bytes.size > 512 * 1024 -> PhotoInfo()
                 looksLikeXml(bytes) -> PhotoInfoParse.fromCgi(OpcParse.xmlFlat(bytes.toString(Charsets.UTF_8)))
                 else -> PhotoInfoParse.fromJpeg(bytes)
             }
-        }.getOrDefault(PhotoInfo())
+        } ?: PhotoInfo()
         if (!CamEntry.isMoviePath(path)) {
-            runCatching { originalHead(path) }.getOrNull()?.let { head ->
+            tolerate("original head") { originalHead(path) }?.let { head ->
                 val fromHead = if (PhotoInfoParse.isTiff(head)) PhotoInfoParse.fromTiff(head) else PhotoInfoParse.fromJpeg(head)
                 val dims = PhotoInfoParse.jpegDims(head)
                 val sized = if (dims != null) {
@@ -192,20 +192,20 @@ class OpcCamera private constructor(
         var sec = thumb?.movieSec
         var size = thumb?.movieSize
         if (sec == null && caps.has("get_movplaytime")) {
-            sec = runCatching {
+            sec = tolerate("get_movplaytime") {
                 gate.with(CamMode.PLAY) {
                     OpcParse.xmlFlat(http.text("get_movplaytime.cgi", "DIR" to path))
                         .values.firstNotNullOfOrNull { it.toIntOrNull() }
                 }
-            }.getOrNull()
+            }
         }
         if (size == null && caps.has("get_movfileinfo")) {
-            size = runCatching {
+            size = tolerate("get_movfileinfo") {
                 gate.with(CamMode.PLAY) {
                     val m = OpcParse.xmlFlat(http.text("get_movfileinfo.cgi", "DIR" to path))
                     m["moviesize"] ?: m["size"]
                 }
-            }.getOrNull()
+            }
         }
         return MovieMeta(sec?.takeIf { it > 0 }, size)
     }
@@ -241,7 +241,8 @@ class OpcCamera private constructor(
             liveViewActive.value || liveViewWanted.get() > 0 -> gate.with(CamMode.REC) { takeMotion(point) }
             profile.shutterMode -> shutterRelease()
             else -> gate.with(CamMode.REC) {
-                if (profile.canTakeReady) runCatching { http.command("exec_takemotion.cgi", "com" to "takeready") }
+                // Optional prep step; the take itself reports real failures.
+                if (profile.canTakeReady) tolerate("takeready") { http.command("exec_takemotion.cgi", "com" to "takeready") }
                 takeMotion(point)
             }
         }
@@ -276,7 +277,7 @@ class OpcCamera private constructor(
                 // Refused: fall back to the two-stage press for this session.
                 oneShotRefused = true
             } finally {
-                withContext(NonCancellable) { runCatching { press("2nd1strelease") } }
+                withContext(NonCancellable) { tolerate("shutter release") { press("2nd1strelease") } }
             }
             if (!oneShotRefused) return@with
         }
@@ -293,8 +294,8 @@ class OpcCamera private constructor(
             delay(500)
         } finally {
             withContext(NonCancellable) {
-                runCatching { press("2ndrelease") }
-                runCatching { press("1strelease") }
+                tolerate("shutter 2ndrelease") { press("2ndrelease") }
+                tolerate("shutter 1strelease") { press("1strelease") }
             }
         }
     }
@@ -313,6 +314,7 @@ class OpcCamera private constructor(
             try {
                 return@withAny http.bytes("exec_takemisc.cgi", "com" to com).first
             } catch (e: IOException) {
+                Diag.warn("$com unavailable", e)
                 last = e
             }
         }
@@ -342,7 +344,7 @@ class OpcCamera private constructor(
             CameraProfile.AfLock.ASSIGN_AFFRAME -> "releaseafframe"
             CameraProfile.AfLock.NONE -> return@with
         }
-        runCatching { http.command("exec_takemotion.cgi", "com" to com) }
+        tolerate(com) { http.command("exec_takemotion.cgi", "com" to com) }
         Unit
     }
 
@@ -408,7 +410,7 @@ class OpcCamera private constructor(
             val me = coroutineContext.job
             streamJob = me
             val sock = DatagramSocket(null)
-            val closer = coroutineContext.job.invokeOnCompletion { runCatching { sock.close() } }
+            val closer = coroutineContext.job.invokeOnCompletion { sock.close() }
             try {
                 http.link.bindDatagram(sock)
                 sock.reuseAddress = true
@@ -442,11 +444,11 @@ class OpcCamera private constructor(
             } finally {
                 if (streamJob === me) streamJob = null
                 closer.dispose()
-                runCatching { sock.close() }
+                sock.close()
                 _liveView.value = false
                 withContext(NonCancellable) {
                     withTimeoutOrNull(3_000) {
-                        runCatching { http.command("exec_takemisc.cgi", "com" to "stopliveview") }
+                        tolerate("stopliveview") { http.command("exec_takemisc.cgi", "com" to "stopliveview") }
                     }
                 }
             }
@@ -475,21 +477,21 @@ class OpcCamera private constructor(
     /** Free bytes on the active card, null when unknown. */
     suspend fun freeBytes(): Long? {
         if (!caps.has("get_unusedcapacity")) return null
-        return runCatching {
+        return tolerate("get_unusedcapacity") {
             gate.withAny {
                 OpcParse.xmlFlat(http.text("get_unusedcapacity.cgi")).values.firstNotNullOfOrNull { it.toLongOrNull() }
             }
-        }.getOrNull()
+        }
     }
 
     /** Active slot on dual-slot bodies, null otherwise. */
     suspend fun playSlot(): Int? {
         if (!profile.dualSlot) return null
-        return runCatching {
+        return tolerate("get_playtargetslot") {
             gate.withAny {
                 OpcParse.xmlFlat(http.text("get_playtargetslot.cgi")).values.firstNotNullOfOrNull { it.toIntOrNull() }
             }
-        }.getOrNull()
+        }
     }
 
     suspend fun setPlaySlot(slot: Int) = gate.with(CamMode.PLAY) {
@@ -508,7 +510,8 @@ class OpcCamera private constructor(
     /** Leave the body in PLAY (its idle mode). Best effort, bounded. */
     suspend fun idle() {
         if (profile.isOneTime) return
-        withTimeoutOrNull(3_000) { runCatching { gate.with(CamMode.PLAY) {} } }
+        val done = withTimeoutOrNull(3_000) { tolerate("idle (back to PLAY)") { gate.with(CamMode.PLAY) {} } }
+        if (done == null) Diag.warn("idle: camera did not return to PLAY")
     }
 
     override fun close() = http.close()
@@ -520,13 +523,13 @@ class OpcCamera private constructor(
             .format(Date())
         val offMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
         val diff = "%s%02d%02d".format(if (offMin >= 0) "+" else "-", abs(offMin) / 60, abs(offMin) % 60)
-        runCatching { http.command("set_utctimediff.cgi", "utctime" to utc, "diff" to diff) }
+        tolerate("set_utctimediff") { http.command("set_utctimediff.cgi", "utctime" to utc, "diff" to diff) }
     }
 
     /** Keep the link up (stock: every ~300 s on play-only private bodies). */
     suspend fun keepAlive() {
         if (!profile.keepAlive) return
-        runCatching { http.command("set_timeout.cgi", "timeoutsec" to "1800") }
+        tolerate("set_timeout") { http.command("set_timeout.cgi", "timeoutsec" to "1800") }
     }
 
     companion object {
@@ -542,14 +545,22 @@ class OpcCamera private constructor(
          */
         suspend fun connect(http: OpcHttp): OpcCamera {
             val info = caminfoWithRetry(http)
+            // Old bodies lack these CGIs (HTTP error): unknown, handled by the
+            // profile. A garbled connect mode is reported and treated the same;
+            // a garbled command list fails the connect (it drives every feature).
             val cm = try {
                 OpcParse.xmlFlat(http.text("get_connectmode.cgi"))["connectmode"].orEmpty()
-            } catch (_: OpcException) {
+            } catch (e: HttpStatusException) {
+                Diag.warn("get_connectmode unavailable", e)
+                ""
+            } catch (e: MalformedReplyException) {
+                Diag.warn("get_connectmode unreadable", e)
                 ""
             }
             val caps = try {
                 OpcParse.capabilities(http.text("get_commandlist.cgi"))
-            } catch (_: OpcException) {
+            } catch (e: HttpStatusException) {
+                Diag.warn("get_commandlist unavailable", e)
                 Capabilities()
             }
             val profile = CameraProfile.resolve(ConnectMode.of(cm), info, caps)
@@ -566,17 +577,17 @@ class OpcCamera private constructor(
             return cam
         }
 
-        /** `<caminfo>` present = a camera answered. Stock: 3 tries, 2 s apart. */
+        /**
+         * A well-formed `<caminfo>` document = a camera answered (see
+         * [OpcParse.camInfo]). Stock: 3 tries, 2 s apart.
+         */
         private suspend fun caminfoWithRetry(http: OpcHttp): CameraInfo {
             var last: Exception? = null
             repeat(3) { attempt ->
                 try {
-                    val body = http.text("get_caminfo.cgi")
-                    if (body.contains("<caminfo", ignoreCase = true) || OpcParse.xmlFlat(body).isNotEmpty()) {
-                        return OpcParse.camInfo(body)
-                    }
-                    last = OpcException("not an OI.Share camera")
+                    return OpcParse.camInfo(http.text("get_caminfo.cgi"))
                 } catch (e: IOException) {
+                    Diag.warn("get_caminfo attempt ${attempt + 1}", e)
                     last = e
                 }
                 if (attempt < 2) delay(2_000)

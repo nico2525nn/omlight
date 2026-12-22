@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -51,13 +52,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.omlight.net.CameraNetwork
 import com.omlight.net.WifiQr
+import com.omlight.opc.Diag
+import com.omlight.opc.tolerate
 import com.omlight.session.SessionState
 
 /**
@@ -177,7 +179,8 @@ private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String, Boolean) -
     fun scan() {
         val activity = ctx as? ComponentActivity ?: return
         val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
-        runCatching {
+        val failed = "QRスキャナーを使えません。SSIDとパスワードを入力してください"
+        tolerate("start QR scanner") {
             GmsBarcodeScanning.getClient(activity, opts).startScan()
                 .addOnSuccessListener { code ->
                     val cred = code.rawValue?.let(WifiQr::parse)
@@ -190,7 +193,12 @@ private fun JoinSheet(onDismiss: () -> Unit, onJoin: (String, String, Boolean) -
                         join(cred.ssid, cred.pass)
                     }
                 }
-        }.onFailure { error = "QRスキャナーを使えません。SSIDとパスワードを入力してください" }
+                // The scanner module can fail asynchronously (download, no GMS).
+                .addOnFailureListener { e ->
+                    Diag.warn("QR scan failed", e)
+                    error = failed
+                }
+        } ?: run { error = failed }
     }
 
     val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->

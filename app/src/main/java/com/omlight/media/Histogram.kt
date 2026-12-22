@@ -1,6 +1,7 @@
 package com.omlight.media
 
 import android.graphics.BitmapFactory
+import com.omlight.opc.Diag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -95,7 +96,8 @@ object Histogram {
             } finally {
                 if (!bmp.isRecycled) bmp.recycle()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diag.warn("histogram", e)
             empty()
         }
     }

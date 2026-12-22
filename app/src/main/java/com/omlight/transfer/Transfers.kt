@@ -2,7 +2,9 @@ package com.omlight.transfer
 
 import android.content.Context
 import com.omlight.opc.CamMode
+import com.omlight.opc.Diag
 import com.omlight.opc.isLinkFailure
+import com.omlight.opc.tolerate
 import com.omlight.session.CameraSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -13,10 +15,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the transfer queue is doing. */
 enum class TransferPhase {
@@ -161,13 +163,13 @@ object Transfers {
     fun clearHistory() = store.clearHistory()
 
     /** Camera paths saved on this phone and still present. */
-    fun savedPaths(): Set<String> = runCatching {
+    fun savedPaths(): Set<String> = tolerate("saved-state check") {
         val history = store.history()
         val present = media.stillSaved(history)
         // Deleted on the phone: forget it, so saving it again works.
         store.forget(history.filter { it.path !in present })
         present
-    }.getOrDefault(emptySet())
+    } ?: emptySet()
 
     // -- worker (DownloadService) -----------------------------------------------------
 
@@ -270,6 +272,7 @@ object Transfers {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Diag.warn("${item.name}: transfer attempt failed", e)
                 if (e is LocalSaveException || !e.isLinkFailure()) {
                     _state.update { it.copy(failed = it.failed + item) }
                     return Outcome.Failed

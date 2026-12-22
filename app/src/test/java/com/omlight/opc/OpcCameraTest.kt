@@ -31,6 +31,8 @@ class OpcCameraTest {
     private var connectMode = "private"
     private var screennail404 = false
     private var oneShotRefused = false
+    private var caminfoBody = "<caminfo><model>E-M5MarkII</model></caminfo>"
+    private var pwoffStatus = 200
 
     private val commandList: String by lazy {
         javaClass.classLoader!!.getResourceAsStream("em5_commandlist.xml")!!.bufferedReader().readText()
@@ -70,7 +72,8 @@ class OpcCameraTest {
         return when (cgi) {
             "get_connectmode.cgi" -> xml("<?xml version=\"1.0\"?>\n<connectmode>$connectMode</connectmode>")
             "get_commandlist.cgi" -> xml(commandList)
-            "get_caminfo.cgi" -> xml("<caminfo><model>E-M5MarkII</model></caminfo>")
+            "get_caminfo.cgi" -> xml(caminfoBody)
+            "exec_pwoff.cgi" -> MockResponse().setResponseCode(pwoffStatus)
             "switch_cammode.cgi", "set_utctimediff.cgi" -> MockResponse()
             "get_imglist.cgi" -> when (url.queryParameter("DIR")) {
                 "/DCIM" -> MockResponse().setBody(
@@ -233,6 +236,22 @@ class OpcCameraTest {
         val r = runCatching { cam.liveView { } }
         assertTrue(r.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertTrue("no REC switch or stream start after shutdown", log.isEmpty())
+    }
+
+    @Test
+    fun nonCameraAtTheAddressIsRejected() {
+        caminfoBody = "<response><status>ok</status></response>"
+        val r = runCatching { connect() }
+        assertTrue(r.exceptionOrNull() is MalformedReplyException)
+        assertTrue("never goes past the liveness check", log.none { it.startsWith("get_commandlist") })
+    }
+
+    @Test
+    fun refusedPowerOffIsNotReportedAsDone() = runBlocking {
+        val cam = connect()
+        pwoffStatus = 520
+        val r = runCatching { cam.powerOff() }
+        assertTrue(r.exceptionOrNull() is HttpStatusException)
     }
 
     @Test

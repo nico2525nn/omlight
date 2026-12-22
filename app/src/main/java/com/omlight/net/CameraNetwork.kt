@@ -12,7 +12,9 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.omlight.opc.CameraLink
+import com.omlight.opc.Diag
 import com.omlight.opc.OpcHttp
+import com.omlight.opc.tolerate
 import java.io.Closeable
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -30,7 +32,7 @@ class NetworkLink(val network: Network) : CameraLink {
         // Factory sockets usually inherit the binding; the explicit
         // bindSocket() survives OEMs where they don't (traffic would
         // silently leave via mobile data and time out).
-        private fun bound(s: Socket) = s.also { runCatching { network.bindSocket(it) } }
+        private fun bound(s: Socket) = s.also { tolerate("bindSocket") { network.bindSocket(it) } }
 
         override fun createSocket(): Socket = bound(base.createSocket())
         override fun createSocket(host: String, port: Int): Socket = bound(base.createSocket(host, port))
@@ -77,11 +79,11 @@ class CameraNetwork(context: Context) : Closeable {
             ContextCompat.checkSelfPermission(ctx, PERM_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
     /** Current Wi-Fi SSID, null when hidden by permissions. */
-    fun currentSsid(): String? = runCatching {
+    fun currentSsid(): String? = tolerate("current SSID") {
         @Suppress("DEPRECATION")
         ctx.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid
             ?.trim('"')?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
-    }.getOrNull()
+    }
 
     /**
      * Probe every Wi-Fi network for the camera; returns a bound transport.
@@ -131,7 +133,7 @@ class CameraNetwork(context: Context) : Closeable {
                 done.complete(null)
             }
         }
-        request?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        request?.let { tolerate("unregister join request") { cm.unregisterNetworkCallback(it) } }
         request = cb
         cm.requestNetwork(req, cb)
         val net = withTimeoutOrNull(30_000) { done.await() } ?: return null
@@ -154,7 +156,9 @@ class CameraNetwork(context: Context) : Closeable {
             }
         }
         watcher = cb
-        runCatching {
+        // Without this callback a lost AP is only noticed on the next failed
+        // request; say so if the system refuses it.
+        tolerate("watch camera network") {
             cm.registerNetworkCallback(
                 // Camera APs have no internet: without removing the default
                 // INTERNET requirement an app-joined AP is never watched.
@@ -168,7 +172,7 @@ class CameraNetwork(context: Context) : Closeable {
     }
 
     private fun unwatch() {
-        watcher?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        watcher?.let { tolerate("unregister watcher") { cm.unregisterNetworkCallback(it) } }
         watcher = null
     }
 
@@ -177,18 +181,18 @@ class CameraNetwork(context: Context) : Closeable {
 
     override fun close() {
         unwatch()
-        request?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        request?.let { tolerate("unregister join request") { cm.unregisterNetworkCallback(it) } }
         request = null
     }
 
-    private fun allNetworks(): List<Network> = runCatching {
+    private fun allNetworks(): List<Network> = tolerate("list networks") {
         @Suppress("DEPRECATION")
         cm.allNetworks.toList()
-    }.getOrDefault(emptyList())
+    } ?: emptyList()
 
     private fun wifiNetworks() = allNetworks().filter { caps(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
 
-    private fun caps(n: Network) = runCatching { cm.getNetworkCapabilities(n) }.getOrNull()
+    private fun caps(n: Network) = tolerate("network capabilities") { cm.getNetworkCapabilities(n) }
 
     companion object {
         const val PERM_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"

@@ -1,6 +1,9 @@
 package com.omlight.transfer
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.omlight.opc.Diag
+import com.omlight.opc.tolerate
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -95,9 +98,9 @@ class TransferStore(ctx: Context) {
     }
 
     @Synchronized
-    fun loadQueue(): List<DlItem> = parse(prefs.getString(KEY_QUEUE, null)) { fromJson(it) }
+    fun loadQueue(): List<DlItem> = parse(prefs, KEY_QUEUE) { fromJson(it) }
 
-    private fun loadDone(): List<Done> = parse(historyPrefs.getString(KEY_DONE, null)) {
+    private fun loadDone(): List<Done> = parse(historyPrefs, KEY_DONE) {
         Done(fromJson(it), it.optLong("saved", System.currentTimeMillis()))
     }
 
@@ -112,14 +115,27 @@ class TransferStore(ctx: Context) {
 
     private fun fromJson(o: JSONObject) = DlItem(o.getString("p"), o.getLong("s"), o.optLong("t"))
 
-    private fun <T> parse(raw: String?, f: (JSONObject) -> T): List<T> {
-        if (raw == null) return emptyList()
-        return try {
-            val a = JSONArray(raw)
-            List(a.length()) { f(a.getJSONObject(it)) }
-        } catch (_: Exception) {
-            emptyList()
+    /**
+     * Unreadable entries are skipped one by one; an unreadable document is
+     * reported and its raw text kept under `<key>_corrupt` (it would be
+     * overwritten by the next save otherwise) before starting empty.
+     */
+    private fun <T> parse(prefs: SharedPreferences, key: String, f: (JSONObject) -> T): List<T> {
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        val a = try {
+            JSONArray(raw)
+        } catch (e: Exception) {
+            Diag.warn("transfer store: $key unreadable, kept as ${key}_corrupt", e)
+            prefs.edit().putString("${key}_corrupt", raw).commit()
+            return emptyList()
         }
+        val out = ArrayList<T>(a.length())
+        var bad = 0
+        for (i in 0 until a.length()) {
+            tolerate("transfer store: $key entry") { f(a.getJSONObject(i)) }?.let(out::add) ?: bad++
+        }
+        if (bad > 0) Diag.warn("transfer store: skipped $bad unreadable $key entr(ies)")
+        return out
     }
 
     companion object {

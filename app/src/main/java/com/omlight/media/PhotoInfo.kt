@@ -1,6 +1,7 @@
 package com.omlight.media
 
 import androidx.exifinterface.media.ExifInterface
+import com.omlight.opc.Diag
 import java.io.ByteArrayInputStream
 
 /**
@@ -116,8 +117,9 @@ object PhotoInfoParse {
                 val lonRef = tag(ExifInterface.TAG_GPS_LONGITUDE_REF).orEmpty()
                 rows.add("経度" to "$it $lonRef".trim())
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // No EXIF (screennail strips it on some bodies): empty rows.
+            Diag.warn("EXIF (jpeg)", e)
         }
         return PhotoInfo(rows)
     }
@@ -202,7 +204,9 @@ object PhotoInfoParse {
                 if (len < 2) return null
                 i += 2 + len
             }
-        } catch (_: Exception) { /* malformed: fall through */ }
+        } catch (e: Exception) {
+            Diag.warn("JPEG dimensions", e) // malformed: no size row
+        }
         return null
     }
 
@@ -318,7 +322,9 @@ object PhotoInfoParse {
                     rows.add(SIZE to "${w}×${h}")
                 }
             }
-        } catch (_: Exception) { /* partial rows stand */ }
+        } catch (e: Exception) {
+            Diag.warn("EXIF (tiff)", e) // rows read so far stand
+        }
         return PhotoInfo(rows)
     }
 

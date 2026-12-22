@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import com.omlight.opc.CamEntry
+import com.omlight.opc.tolerate
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -42,7 +43,7 @@ class MediaLibrary(ctx: Context) {
                 ?.use { if (it.moveToFirst()) it.getLong(0) else -1L } ?: -1L
             if (size >= 0 && size != tmp.length()) throw IOException("MediaStore size mismatch")
         } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
+            tolerate("remove failed MediaStore entry") { resolver.delete(uri, null, null) }
             throw e
         }
     }

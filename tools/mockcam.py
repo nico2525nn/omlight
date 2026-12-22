@@ -4,11 +4,12 @@
 Serves the OPC HTTP dialect on 127.0.0.1:8080 (emulator reaches the host
 via 10.0.2.2). Serves generated JPEGs + a synthetic RTP liveview stream.
 
-Usage:
-    python3 mockcam.py [--port 8080] [--shots DIR]
+Speaks only what the app uses (unused CGIs answer 404 like a body that
+lacks them). Usage:
+    python3 mockcam.py [--port 8080] [--seed N] [--slow MS] [--em10] [--shots DIR]
 
 Endpoints:
-    GET /get_connectmode.cgi        -> <connectmode>OPC</connectmode>
+    GET /get_connectmode.cgi        -> <connectmode>private</connectmode>
     GET /get_commandlist.cgi        -> shipping-dialect command list
     GET /get_caminfo.cgi            -> model E-Mock1
     GET /switch_cammode.cgi?mode=.. -> mode switch (tracks current mode)
@@ -19,7 +20,8 @@ Endpoints:
     GET /DCIM/...                   -> original file
     GET /exec_takemotion.cgi        -> take / movie record (creates a file)
     GET /exec_takemisc.cgi          -> start/stop liveview, getrecview
-    GET /get_state.cgi              -> card status
+    GET /get_camprop.cgi, POST /set_camprop.cgi, set_takemode, ctrlzoom,
+        get_movfileinfo, get/set_playtargetslot, exec_erase, exec_shutter
 """
 from __future__ import annotations
 
@@ -200,66 +202,9 @@ class LiveSender(threading.Thread):
 
 LIVE: LiveSender | None = None
 MODE = {"cur": "play"}
-REC = {"on": False}
 
 
-# -- event notification server -------------------------------------------------
-# Spec section 5: app calls start_pushevent.cgi?port=P, camera listens on P,
-# app connects, camera pushes appID/event/len/XML frames.
-
-class EventServer(threading.Thread):
-    def __init__(self, port: int):
-        super().__init__(daemon=True)
-        self.port = port
-        self.stop_ev = threading.Event()
-        self.conn: socket.socket | None = None
-        self.lock = threading.Lock()
-
-    def run(self) -> None:
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind((HOST, self.port))
-        srv.listen(1)
-        srv.settimeout(0.5)
-        while not self.stop_ev.is_set():
-            try:
-                c, _ = srv.accept()
-            except socket.timeout:
-                continue
-            with self.lock:
-                if self.conn is not None:
-                    try:
-                        self.conn.close()
-                    except OSError:
-                        pass
-                self.conn = c
-        srv.close()
-        with self.lock:
-            if self.conn is not None:
-                try:
-                    self.conn.close()
-                except OSError:
-                    pass
-                self.conn = None
-
-    def push(self, app_id: int, event_id: int, xml: str = "") -> None:
-        body = xml.encode() if xml else b""
-        frame = struct.pack(">HHH", app_id, event_id, len(body)) + body
-        with self.lock:
-            if self.conn is not None:
-                try:
-                    self.conn.sendall(frame)
-                except OSError:
-                    pass
-
-
-EVT: EventServer | None = None
 FOCAL = {"cur": 25, "min": 12, "max": 100}
-
-
-def evt(app_id: int, event_id: int, xml: str = "") -> None:
-    if EVT is not None:
-        EVT.push(app_id, event_id, xml)
 
 
 # -- HTTP ----------------------------------------------------------------------
@@ -295,7 +240,7 @@ class H(BaseHTTPRequestHandler):
         self._send(200, "text/xml", (XML % inner).encode())
 
     def do_GET(self):
-        global LIVE, EVT
+        global LIVE
         u = urlparse(self.path)
         q = parse_qs(u.query)
         p = u.path
@@ -316,31 +261,13 @@ class H(BaseHTTPRequestHandler):
             else:
                 self._xml(COMMANDLIST)
         elif p == "/get_caminfo.cgi":
-            self._xml("<model>E-Mock1</model><maker>MockCam</maker>" if not ARGS.em10 else
-                      "<model>E-M10</model><maker>OLYMPUS IMAGING CORP.</maker>")
+            # Real bodies answer a bare <caminfo> root (no <response> wrapper).
+            model = "E-M10" if ARGS.em10 else "E-Mock1"
+            self._send(200, "text/xml",
+                       f'<?xml version="1.0"?>\n<caminfo>\n<model>{model}</model>\n</caminfo>\n'.encode())
         elif p == "/switch_cammode.cgi":
             MODE["cur"] = get("mode", "play")
-            evt(2, 201)  # operation mode changed
             self._send(200, "text/xml", b"")
-        elif p == "/switch_cameramode.cgi":
-            MODE["cur"] = {"rec": "rec", "play": "play"}.get(get("mode"), "play")
-            evt(2, 201)
-            self._send(200, "text/xml", b"")
-        elif p == "/start_pushevent.cgi":
-            port = int(get("port", "65000"))
-            if EVT is not None:
-                EVT.stop_ev.set()
-            EVT = EventServer(port)
-            EVT.start()
-            self._xml("<result>OK</result>")
-        elif p == "/stop_pushevent.cgi":
-            if EVT is not None:
-                EVT.stop_ev.set()
-                EVT = None
-            self._xml("<result>OK</result>")
-        elif p == "/get_state.cgi":
-            self._xml("<cardstatus>ok</cardstatus><cardremainnum>999</cardremainnum>"
-                       "<cardremainbyte>32000000</cardremainbyte>")
         elif p == "/get_imglist.cgi":
             d = get("DIR", "/DCIM")
             if d == "/DCIM":
@@ -415,22 +342,13 @@ class H(BaseHTTPRequestHandler):
                       "<takemode>A</takemode>")
         elif p == "/exec_takemotion.cgi":
             com = get("com")
-            if com in ("starttake", "newstarttake"):
-                evt(2, 103)  # capture started
+            if com == "starttake":
                 r = add_photo("shot")
                 save_shot(r)
-                evt(2, 106)  # capture finished
-                evt(2, 107)  # capture process finished
-                evt(2, 108)  # preview generated
                 # Real shape: <take>ok</take>.
                 self._send(200, "text/xml",
                             b'<?xml version="1.0"?><response><take>ok</take></response>')
-            elif com in ("startmovietake", "newstartmovietake",
-                         "stopmovietake", "newstopmovietake"):
-                REC["on"] = com in ("startmovietake", "newstartmovietake")
-                evt(2, 135 if REC["on"] else 110)
-                self._send(200, "text/xml", b"")
-            else:
+            else:  # startmovietake / stopmovietake / takeready / AF lock
                 self._send(200, "text/xml", b"")
         elif p == "/exec_takemisc.cgi":
             com = get("com")
@@ -452,41 +370,21 @@ class H(BaseHTTPRequestHandler):
             elif com == "getlastjpg":
                 r = ROLL[-1] if ROLL else add_photo("recview")
                 self._send(200, "image/jpeg", r["bytes"])
-            elif com == "changelvqty":
-                self._send(200, "text/xml", b"")
             elif com == "ctrlzoom":
                 move = get("move")
                 if move == "telemove":
                     FOCAL["cur"] = min(FOCAL["max"], FOCAL["cur"] + 5)
                 elif move == "widemove":
                     FOCAL["cur"] = max(FOCAL["min"], FOCAL["cur"] - 5)
-                elif move == "off":
-                    evt(2, 122)  # lens drive stopped
-                self._send(200, "text/xml", b"")
-            elif com == "newctrlzoom":
-                ctrl, direction = get("ctrl"), get("dir")
-                if direction == "fix":
-                    FOCAL["cur"] = max(FOCAL["min"], min(FOCAL["max"], int(get("focallen", "25"))))
-                    evt(2, 122)
-                elif ctrl == "start":
-                    step = 5 if direction == "tele" else -5
-                    FOCAL["cur"] = max(FOCAL["min"], min(FOCAL["max"], FOCAL["cur"] + step))
-                elif ctrl == "stop":
-                    evt(2, 122)  # lens drive stopped
                 self._send(200, "text/xml", b"")
             else:
                 self._send(200, "text/xml", b"")
         elif p == "/exec_shutter.cgi":
             com = get("com")
-            if com == "1st2ndpush":
-                evt(2, 103)
-            elif com == "2nd1strelease":
+            if com == "2nd1strelease":
                 # Full press completed: capture.
                 r = add_photo("shot")
                 save_shot(r)
-                evt(2, 106)
-                evt(2, 107)
-                evt(2, 108)
             self._send(200, "text/xml", b"")
         elif p == "/exec_erase.cgi":
             r = find(get("DIR"))
@@ -495,14 +393,6 @@ class H(BaseHTTPRequestHandler):
             else:
                 ROLL.remove(r)
                 self._xml("<result>OK</result>")
-        elif p == "/exec_protect.cgi":
-            ok = find(get("DIR")) is not None
-            self._xml("<result>OK</result>" if ok else "<result>NG</result>")
-        elif p == "/release_allprotect.cgi":
-            # Async-ish: progress events then done.
-            evt(2, 111, '<?xml version="1.0"?><root><processing>50/100</processing></root>')
-            evt(2, 134)
-            self._xml("<result>OK</result>")
         elif p == "/get_camprop.cgi":
             com = get("com")
             if com == "desc" and get("propname") == "desclist":
@@ -546,7 +436,8 @@ class H(BaseHTTPRequestHandler):
                     start = int(lo)
                     end = int(hi) if hi.strip() else len(data) - 1
                 except ValueError:
-                    start, end = 0, len(data) - 1
+                    self._send(400, "text/plain", b"bad Range: " + rng.encode())
+                    return
                 if start >= len(data):
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{len(data)}")
@@ -629,9 +520,6 @@ COMMANDLIST = """<cgi name="get_connectmode"><http_method type="get"/></cgi>
 </http_method></cgi>
 <cgi name="exec_erase"><http_method type="get">
 <cmd1 name="DIR"/>
-</http_method></cgi>
-<cgi name="exec_protect"><http_method type="get">
-<cmd1 name="com"><param1 name="set"/><param1 name="release"/></cmd1>
 </http_method></cgi>
 <cgi name="set_takemode"><http_method type="get">
 <cmd1 name="com"><param1 name="normal"/><param1 name="selftimer"/></cmd1>

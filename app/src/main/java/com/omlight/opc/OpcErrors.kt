@@ -24,6 +24,10 @@ class CameraErrorException(val cgi: String, val code: String?, body: String) :
 class TakeFailedException(val focusFailed: Boolean) :
     OpcException(if (focusFailed) "take: focus failed" else "take: refused")
 
+/** The camera answered with something that isn't the expected document. */
+class MalformedReplyException(what: String, cause: Throwable? = null) :
+    OpcException("$what: malformed reply", cause)
+
 /** The body does not advertise the command. Never sent over the wire. */
 class UnsupportedException(val what: String) : OpcException("unsupported: $what")
 

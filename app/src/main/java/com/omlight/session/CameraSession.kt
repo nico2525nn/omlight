@@ -5,9 +5,11 @@ import android.content.Context
 import com.omlight.BuildConfig
 import com.omlight.net.CameraNetwork
 import com.omlight.net.NetworkLink
-import com.omlight.opc.OpcCamera
+import com.omlight.opc.Diag
 import com.omlight.opc.Opc
+import com.omlight.opc.OpcCamera
 import com.omlight.opc.isLinkFailure
+import com.omlight.opc.tolerate
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,7 +49,8 @@ sealed interface SessionState {
 
 enum class Problem { WIFI_OFF, LOCAL_NETWORK_DENIED, NOT_FOUND, NO_ANSWER, JOIN_DECLINED, LINK_LOST }
 
-private class ConnectFailure(val problem: Problem, detail: String? = null) : IOException(detail)
+private class ConnectFailure(val problem: Problem, detail: String? = null, cause: Throwable? = null) :
+    IOException(detail, cause)
 
 /**
  * The one camera connection of the process, shared by the UI and the
@@ -94,9 +97,11 @@ object CameraSession {
             _state.value = SessionState.Idle
             throw e
         } catch (e: ConnectFailure) {
+            Diag.warn("connect failed: ${e.problem}", e)
             _state.value = SessionState.Failed(e.problem, e.message)
             null
         } catch (e: Exception) {
+            Diag.warn("connect failed", e)
             _state.value = SessionState.Failed(Problem.NO_ANSWER, e.message)
             null
         }
@@ -120,10 +125,11 @@ object CameraSession {
     }
 
     /**
-     * Report an error from [cam]. Link failures trigger a liveness probe;
+     * Report an error from [cam] (always logged). Link failures trigger a liveness probe;
      * a camera that no longer answers is reconnected in the background.
      */
     fun report(cam: OpcCamera, error: Throwable) {
+        Diag.warn("camera operation failed", error)
         if (!error.isLinkFailure()) return
         scope.launch {
             if (camera !== cam) return@launch
@@ -201,7 +207,7 @@ object CameraSession {
                 throw e
             } catch (e: Exception) {
                 http.close()
-                throw ConnectFailure(Problem.NO_ANSWER, e.message)
+                throw ConnectFailure(Problem.NO_ANSWER, e.message, e)
             }
             network?.close()
             network = net
@@ -244,7 +250,8 @@ object CameraSession {
                 return@withLock
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Diag.warn("reconnect attempt failed", e)
             }
         }
         _state.value = SessionState.Failed(Problem.LINK_LOST)
@@ -259,7 +266,7 @@ object CameraSession {
                 // out its timeout and the body stays in REC.
                 if (graceful) cam.shutdownLiveView()
                 if (graceful) cam.idle()
-                runCatching { cam.close() }
+                tolerate("close camera") { cam.close() }
             }
             network?.close()
             network = null
