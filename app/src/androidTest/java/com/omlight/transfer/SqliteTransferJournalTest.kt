@@ -84,10 +84,14 @@ class SqliteTransferJournalTest {
         assertFalse(ctx.getSharedPreferences(hp, Context.MODE_PRIVATE).contains("done_v1"))
         assertFalse(ctx.getSharedPreferences(qp, Context.MODE_PRIVATE).contains("queue_v2"))
 
-        // Second open: nothing left to import, data still there.
-        j.close()
-        open.remove(j)
-        assertTrue(journal().isDone(a))
+        // The prefs came back (their removal had failed): discarded work must not.
+        j.saveQueue(emptyList())
+        ctx.getSharedPreferences(qp, Context.MODE_PRIVATE).edit()
+            .putString("queue_v2", """[{"p":"${b.path}","s":200,"t":8}]""").commit()
+        val again = journal()
+        assertTrue(again.isDone(a))
+        assertTrue(again.loadQueue().isEmpty())
+        assertFalse(ctx.getSharedPreferences(qp, Context.MODE_PRIVATE).contains("queue_v2"))
     }
 
     @Test
@@ -109,9 +113,8 @@ class SqliteTransferJournalTest {
         )
         for (step in steps) {
             j.saveQueue(step)
-            assertEquals(step, j.loadQueue())
+            assertEquals(step, journal().loadQueue()) // what a new process would find
         }
-        assertEquals("a second instance sees the same", listOf(b), journal().loadQueue())
     }
 
     /** Storage full: nothing throws, memory stays right, and it recovers once there is room. */
@@ -124,14 +127,41 @@ class SqliteTransferJournalTest {
         j.saveQueue(many)
         many.forEach(j::markDone)
         assertTrue("known as saved although the rows didn't fit", many.all(j::isDone))
-        assertTrue("the disk really was full", j.history().size < many.size)
-        j.saveQueue(emptyList())
-        j.clearHistory()
-        assertFalse(j.isDone(many[0]))
+        assertEquals("and listed as saved, so the grid agrees", many.size, j.history().size)
+        assertTrue("the disk really was full", journal().history().size < many.size)
 
         j.db.setMaximumSize(1L shl 30)
         j.saveQueue(many)
         assertEquals(many, j.loadQueue())
+        assertEquals("the missing rows were caught up", many, journal().history())
+    }
+
+    /** Android closes and deletes a damaged database while we use it. */
+    @Test
+    fun aDatabaseGoneMidwayNeverThrows() {
+        val j = journal()
+        j.saveQueue(listOf(b))
+        j.db.close()
+        j.markDone(a)
+        j.saveQueue(listOf(a, b))
+        assertTrue(j.isDone(a))
+        assertEquals(listOf(a), j.history())
+        j.loadQueue()
+        j.forget(listOf(a))
+        j.clearHistory()
+        assertFalse(j.isDone(a))
+    }
+
+    @Test
+    fun aDamagedDatabaseFileIsReplaced() {
+        journal().close()
+        open.clear()
+        ctx.getDatabasePath(db).writeBytes(ByteArray(8192) { 0x55 })
+        val j = SqliteTransferJournal.open(ctx, db)
+        j.markDone(a)
+        assertTrue(j.isDone(a))
+        if (j is SqliteTransferJournal) open += j
+        assertTrue("persisting again", journal().isDone(a))
     }
 
     @Test

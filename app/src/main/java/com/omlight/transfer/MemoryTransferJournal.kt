@@ -6,7 +6,7 @@ class MemoryTransferJournal : TransferJournal {
     private val done = LinkedHashMap<String, DlItem>()
     private var queue: List<DlItem> = emptyList()
 
-    @Synchronized override fun isDone(item: DlItem) = item.key in done
+    @Synchronized override fun isDone(item: DlItem) = item.sizeBytes > 0 && item.key in done
     @Synchronized override fun markDone(item: DlItem) { done[item.key] = item }
     @Synchronized override fun history() = done.values.toList()
     @Synchronized override fun forget(items: Collection<DlItem>) { items.forEach { done.remove(it.key) } }

@@ -261,6 +261,8 @@ class OpcCameraTest {
         assertTrue(runCatching { cam.powerOff() }.exceptionOrNull() is CameraErrorException)
         pwoffBody = ""
         cam.powerOff()
+        pwoffBody = "<response><res" // went dark mid-reply: that is success
+        cam.powerOff()
     }
 
     @Test

@@ -274,6 +274,51 @@ class TransferEngineTest {
         assertEquals("nothing left to park", TransferPhase.IDLE, s.phase)
     }
 
+    /** The camera went away, the user gave up; the stuck read only fails afterwards. */
+    @Test
+    fun aLateLinkErrorCannotReviveADiscardedQueue() = runTest {
+        behaviour[a.path] = {
+            withContext(NonCancellable) { delay(15_000) } // a blocked socket read ignores cancellation
+            throw IOException("timeout")
+        }
+        val e = engine()
+        e.enqueue(listOf(a))
+        val worker = launch { e.run() }
+        runCurrent()
+        e.park()
+        e.discard()
+        worker.join()
+        assertEquals(TransferPhase.IDLE, e.state.value.phase)
+        assertFalse(e.state.value.hasSomething)
+    }
+
+    @Test
+    fun aDiscardFollowedByNewWorkOnlyRunsTheNewWork() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        behaviour[a.path] = { gate.await() }
+        val e = engine()
+        e.enqueue(listOf(a))
+        val worker = launch { do e.run() while (e.hasRunnableWork) }
+        runCurrent()
+        e.discard()
+        e.enqueue(listOf(b))
+        worker.join() // the old fetch is dropped although the phase never left RUNNING
+        assertEquals(1, e.state.value.done)
+        assertTrue(journal.isDone(b))
+        assertFalse(journal.isDone(a))
+    }
+
+    @Test
+    fun withoutWorkThereIsNothingToPauseOrPark() = runTest {
+        val e = engine()
+        e.pause()
+        assertEquals(TransferPhase.IDLE, e.state.value.phase)
+        e.park()
+        assertEquals(TransferPhase.IDLE, e.state.value.phase)
+        assertFalse(e.resume())
+        assertEquals(TransferPhase.IDLE, e.state.value.phase)
+    }
+
     @Test
     fun workAddedWhileOthersFailedStaysRunnable() = runTest {
         behaviour[a.path] = { throw CameraErrorException("get", "1", "") }

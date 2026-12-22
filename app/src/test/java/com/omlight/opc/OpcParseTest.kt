@@ -114,6 +114,7 @@ class OpcParseTest {
         // The stock app only looks for the two tags.
         val info = OpcParse.camInfo("\uFEFF<?xml version=\"1.0\"?>\r\n<caminfo><model>E-X</model><note>A & B</note></caminfo>\r\n")
         assertEquals("E-X", info.model)
+        assertEquals("unknown model, still a camera", "", OpcParse.camInfo("<caminfo><model>E-X</caminfo>").model)
     }
 
     @Test(expected = MalformedReplyException::class)

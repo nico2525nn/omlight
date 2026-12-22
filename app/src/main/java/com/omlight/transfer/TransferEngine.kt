@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +42,8 @@ data class TransferState(
     val failed: List<DlItem> = emptyList(),
     /** Why the queue parked, for the strip. */
     val parkReason: ParkReason? = null,
+    /** Bumped by a discard: a worker of an older generation can't change the state any more. */
+    val generation: Int = 0,
 ) {
     val pending: Int get() = queue.size + (if (active != null) 1 else 0)
     val total: Int get() = done + pending + failed.size
@@ -51,6 +52,13 @@ data class TransferState(
         get() = if (activeTotal > 0) (activeBytes.toFloat() / activeTotal).coerceIn(0f, 1f) else 0f
     val isWorking: Boolean get() = phase == TransferPhase.RUNNING || phase == TransferPhase.WAITING
     val hasSomething: Boolean get() = pending > 0 || failed.isNotEmpty()
+
+    /** Without work left there is nothing to run, wait for or pause: the phase follows. */
+    internal fun settled(): TransferState = if (pending > 0) this else copy(
+        phase = if (failed.isEmpty()) TransferPhase.IDLE else TransferPhase.PARKED,
+        parkReason = null,
+        speedBps = 0,
+    )
 }
 
 enum class ParkReason { USER, LINK_LOST, STORAGE_FULL }
@@ -99,12 +107,16 @@ class TransferEngine<C>(
 
     private val parkStrikes = ParkStrikes(MAX_PARK_STRIKES)
 
-    /** Bumped by [discard] so a worker still finishing can't touch the new state. */
-    @Volatile
-    private var generation = 0
-
     private val _state = MutableStateFlow(TransferState())
     val state: StateFlow<TransferState> = _state.asStateFlow()
+
+    /** Every state change goes through here (and [work]), so an impossible one can't be published. */
+    private inline fun change(crossinline f: (TransferState) -> TransferState): TransferState =
+        _state.updateAndGet { f(it).settled() }
+
+    /** A change by the worker that started in [gen]: void once the queue was discarded. */
+    private inline fun work(gen: Int, crossinline f: (TransferState) -> TransferState): TransferState =
+        change { if (it.generation == gen) f(it) else it }
 
     /** Pick up a queue left by an earlier process, parked. */
     fun restore() {
@@ -118,56 +130,42 @@ class TransferEngine<C>(
 
     /** Queue files that aren't saved or queued yet. True when there is work to run. */
     fun enqueue(items: List<DlItem>): Boolean {
-        _state.update { s ->
+        val s = change { s ->
             val known = s.pendingPaths + listOfNotNull(s.active?.path)
             val fresh = items.distinctBy { it.path }.filter { it.path !in known && !journal.isDone(it) }
-            val next = s.copy(
+            s.copy(
                 queue = s.queue + fresh,
                 // A new batch counts from zero ("1/3", not "14/16").
                 done = if (s.phase == TransferPhase.IDLE && fresh.isNotEmpty()) 0 else s.done,
                 failed = s.failed.filterNot { f -> items.any { it.path == f.path } },
+                phase = if (s.phase == TransferPhase.PAUSED) s.phase else TransferPhase.RUNNING,
                 parkReason = null,
-            )
-            next.copy(
-                phase = when {
-                    s.phase == TransferPhase.PAUSED -> s.phase
-                    next.pending > 0 -> TransferPhase.RUNNING
-                    next.failed.isNotEmpty() -> TransferPhase.PARKED
-                    else -> TransferPhase.IDLE
-                },
             )
         }
         journal()
-        return _state.value.pending > 0
+        return s.pending > 0
     }
 
     /** Continue a parked queue (and failed items). True when there is work to run. */
     fun resume(): Boolean {
-        _state.update {
-            val queue = it.queue + it.failed
-            it.copy(
-                queue = queue,
-                failed = emptyList(),
-                phase = if (queue.isNotEmpty() || it.active != null) TransferPhase.RUNNING else TransferPhase.IDLE,
-                parkReason = null,
-            )
+        val s = change {
+            it.copy(queue = it.queue + it.failed, failed = emptyList(), phase = TransferPhase.RUNNING, parkReason = null)
         }
         journal()
-        return _state.value.pending > 0
+        return s.pending > 0
     }
 
-    fun pause() = _state.update { if (it.pending > 0) it.copy(phase = TransferPhase.PAUSED) else it }
+    fun pause() {
+        change { it.copy(phase = TransferPhase.PAUSED) }
+    }
 
-    fun unpause() = _state.update { if (it.phase == TransferPhase.PAUSED) it.copy(phase = TransferPhase.RUNNING) else it }
+    fun unpause() {
+        change { if (it.phase == TransferPhase.PAUSED) it.copy(phase = TransferPhase.RUNNING) else it }
+    }
 
-    /** Stop for now; the queue stays journaled for [resume]. */
-    fun park() = _state.update { it.copy(phase = TransferPhase.PARKED, parkReason = ParkReason.USER) }
-
-    /** Park when there is work (before a user disconnect). True when it parked. */
-    fun parkIfPending(): Boolean {
-        if (_state.value.pending == 0) return false
-        park()
-        return true
+    /** Stop for now; the queue stays journaled for [resume]. No-op without work. */
+    fun park() {
+        change { it.copy(phase = TransferPhase.PARKED, parkReason = ParkReason.USER) }
     }
 
     /** Work the worker should keep draining (vs. stop). */
@@ -176,9 +174,8 @@ class TransferEngine<C>(
 
     /** Forget queued and failed work. */
     fun discard() {
-        generation++
         parkStrikes.clearAll()
-        _state.value = TransferState(done = _state.value.done)
+        change { TransferState(done = it.done, generation = it.generation + 1) }
         journal()
     }
 
@@ -201,79 +198,53 @@ class TransferEngine<C>(
     /** Drain the queue. Returns when empty, parked, or cancelled. */
     suspend fun run(): Unit = workerLock.withLock { drain() }
 
-    /** Called when the worker died with work in flight. */
+    /** Called when the worker died with work in flight: nobody is left to run or unpause it. */
     fun onWorkerStopped() {
-        requeueActive()
-        _state.update {
-            if (it.pending > 0 && it.phase != TransferPhase.PAUSED) {
-                it.copy(phase = TransferPhase.PARKED, parkReason = it.parkReason ?: ParkReason.USER)
-            } else if (it.pending == 0 && it.failed.isEmpty()) {
-                it.copy(phase = TransferPhase.IDLE)
-            } else {
-                it
-            }
+        change {
+            it.copy(
+                queue = listOfNotNull(it.active) + it.queue,
+                active = null,
+                speedBps = 0,
+                phase = TransferPhase.PARKED,
+                parkReason = it.parkReason ?: ParkReason.USER,
+            )
         }
+        journal()
     }
 
     private suspend fun drain(): Unit = withContext(io) {
-        val gen = generation
-        while (true) {
+        val gen = _state.value.generation
+        while (_state.value.generation == gen) {
             // Pause gate: hold here until unpaused or parked. A long pause
             // parks, so the foreground service doesn't idle for hours.
-            val s = withTimeoutOrNull(MAX_PAUSE_MS) { _state.first { it.phase != TransferPhase.PAUSED } }
-            if (s == null) park()
-            if (_state.value.phase == TransferPhase.PARKED) break
-            val item = takeNext() ?: if (hasRunnableWork) continue else break
-            val outcome = attempt(item)
-            // Discarded meanwhile: the queue was reset, don't write into it.
-            if (gen != generation) return@withContext
-            when (outcome) {
-                Outcome.Done -> {
-                    parkStrikes.clear(item.key)
-                    finish(ok = true)
-                }
-                Outcome.Failed -> {
-                    parkStrikes.clear(item.key)
-                    _state.update { it.copy(failed = it.failed + item) }
-                    finish(ok = false)
-                }
-                Outcome.Requeue -> requeueActive()
-                Outcome.LinkLost, Outcome.NoCamera -> {
-                    // The same file losing the link mid-transfer again and
-                    // again (e.g. one the camera can't send) must not block
-                    // the queue. "No camera at all" says nothing about the file.
-                    if (outcome == Outcome.LinkLost && parkStrikes.strike(item.key)) {
-                        _state.update { it.copy(failed = it.failed + item) }
-                        finish(ok = false)
-                        continue
-                    }
-                    requeueActive(park = ParkReason.LINK_LOST)
-                }
+            withTimeoutOrNull(MAX_PAUSE_MS) { _state.first { it.phase != TransferPhase.PAUSED } } ?: park()
+            val item = takeNext(gen) ?: if (hasRunnableWork) continue else break
+            when (val outcome = attempt(gen, item)) {
+                Outcome.Done -> finish(gen, item, ok = true)
+                Outcome.Failed -> finish(gen, item, ok = false)
+                Outcome.Requeue -> requeue(gen)
+                // The same file losing the link mid-transfer again and again
+                // (e.g. one the camera can't send) must not block the queue.
+                // "No camera at all" says nothing about the file.
+                Outcome.LinkLost, Outcome.NoCamera ->
+                    if (outcome == Outcome.LinkLost && parkStrikes.strike(item.key)) finish(gen, item, ok = false)
+                    else requeue(gen, park = ParkReason.LINK_LOST)
                 // Every other file would fail the same way: wait for the user.
-                Outcome.StorageFull -> requeueActive(park = ParkReason.STORAGE_FULL)
+                Outcome.StorageFull -> requeue(gen, park = ParkReason.STORAGE_FULL)
             }
         }
-        // Work added since the last look stays runnable: the caller goes on.
-        _state.update {
-            when {
-                it.pending > 0 -> it
-                it.failed.isEmpty() -> it.copy(phase = TransferPhase.IDLE, parkReason = null)
-                else -> it.copy(phase = TransferPhase.PARKED)
-            }
-        }
-        journal()
     }
 
     private enum class Outcome { Done, Failed, Requeue, LinkLost, NoCamera, StorageFull }
 
     /** One item, dropped the moment the user pauses, parks or discards. */
-    private suspend fun attempt(item: DlItem): Outcome = try {
+    private suspend fun attempt(gen: Int, item: DlItem): Outcome = try {
         coroutineScope {
             val watcher = launch {
-                _state.first { !it.isWorking }
+                _state.first { !it.isWorking || it.generation != gen }
                 throw StopSignal()
             }
-            transfer(item).also { watcher.cancel() }
+            transfer(gen, item).also { watcher.cancel() }
         }
     } catch (_: StopSignal) {
         // Too late to stop a file that was already being saved: it counts.
@@ -287,15 +258,15 @@ class TransferEngine<C>(
      * reconnect and resume from the staged bytes; camera refusals and
      * phone-side save failures fail the item.
      */
-    private suspend fun transfer(item: DlItem): Outcome {
+    private suspend fun transfer(gen: Int, item: DlItem): Outcome {
         var linkErrors = 0
         while (true) {
             val cam = cameras.current ?: run {
-                setPhase(TransferPhase.WAITING)
+                waiting(gen)
                 cameras.awaitReconnect()
             } ?: return Outcome.NoCamera
             try {
-                fetch(cam, item)
+                fetch(gen, cam, item)
                 cameras.keepAlive(cam)
                 return Outcome.Done
             } catch (e: CancellationException) {
@@ -306,21 +277,21 @@ class TransferEngine<C>(
                 if (!e.isLinkFailure()) return Outcome.Failed
                 cameras.report(cam, e)
                 if (++linkErrors > MAX_LINK_RETRIES) return Outcome.LinkLost
-                setPhase(TransferPhase.WAITING)
+                waiting(gen)
                 delay(1_000L * linkErrors)
             }
         }
     }
 
     /** One fetch; shows [TransferPhase.WAITING] while shooting holds the camera. */
-    private suspend fun fetch(cam: C, item: DlItem) = coroutineScope {
+    private suspend fun fetch(gen: Int, cam: C, item: DlItem) = coroutineScope {
         val shooting = launch {
-            cameras.shooting(cam).collect { if (it) setPhase(TransferPhase.WAITING) }
+            cameras.shooting(cam).collect { if (it) waiting(gen) }
         }
         val speed = SpeedMeter(now)
         fetcher.fetch(cam, item, onSaved = { journal.markDone(item) }) { bytes, total ->
             val bps = speed.sample(bytes)
-            _state.update {
+            work(gen) {
                 it.copy(
                     phase = if (it.phase == TransferPhase.WAITING) TransferPhase.RUNNING else it.phase,
                     activeBytes = bytes,
@@ -349,9 +320,9 @@ class TransferEngine<C>(
     }
 
     /** Activate the next unsaved item; null when there is none or the user just stopped us. */
-    private fun takeNext(): DlItem? {
-        val s = _state.updateAndGet { s ->
-            if (!s.isWorking) return@updateAndGet s
+    private fun takeNext(gen: Int): DlItem? {
+        val s = work(gen) { s ->
+            if (!s.isWorking) return@work s
             val next = s.queue.firstOrNull { !journal.isDone(it) }
             s.copy(
                 queue = s.queue.dropWhile { it !== next }.drop(1),
@@ -363,24 +334,25 @@ class TransferEngine<C>(
             )
         }
         journal()
-        return s.active
+        return s.active.takeIf { s.generation == gen }
     }
 
-    private fun finish(ok: Boolean) {
-        _state.update {
+    private fun finish(gen: Int, item: DlItem, ok: Boolean) {
+        parkStrikes.clear(item.key)
+        work(gen) {
             it.copy(
                 active = null,
                 speedBps = 0,
                 done = it.done + if (ok) 1 else 0,
-                // Paused while the last file was being written: nothing left to pause.
-                phase = if (it.queue.isEmpty() && it.phase == TransferPhase.PAUSED) TransferPhase.RUNNING else it.phase,
+                failed = if (ok) it.failed else it.failed + item,
             )
         }
         journal()
     }
 
-    private fun requeueActive(park: ParkReason? = null) {
-        _state.update { s ->
+    /** Put the active item back in front; [park] also stops the queue for that reason. */
+    private fun requeue(gen: Int, park: ParkReason? = null) {
+        work(gen) { s ->
             s.copy(
                 queue = listOfNotNull(s.active) + s.queue,
                 active = null,
@@ -392,8 +364,8 @@ class TransferEngine<C>(
         journal()
     }
 
-    private fun setPhase(p: TransferPhase) = _state.update {
-        if (it.phase == TransferPhase.PAUSED || it.phase == TransferPhase.PARKED) it else it.copy(phase = p)
+    private fun waiting(gen: Int) {
+        work(gen) { if (it.isWorking) it.copy(phase = TransferPhase.WAITING) else it }
     }
 
     /** Reading the state and writing it are one step: a stale write could drop work the UI just added. */

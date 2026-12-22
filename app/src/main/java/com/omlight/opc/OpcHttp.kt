@@ -64,6 +64,9 @@ class OpcHttp(
      */
     private val commandClient: OkHttpClient = client.newBuilder().retryOnConnectionFailure(false).build()
 
+    /** For [fireAndForget]: don't wait long for a camera that is switching off. */
+    private val farewellClient: OkHttpClient = commandClient.newBuilder().callTimeout(FAREWELL_TIMEOUT_S, TimeUnit.SECONDS).build()
+
     fun url(cgi: String, params: List<Pair<String, String>> = emptyList()): HttpUrl {
         val b = HttpUrl.Builder().scheme("http").host(host).port(port)
             .addPathSegments(cgi.trimStart('/'))
@@ -129,14 +132,17 @@ class OpcHttp(
 
     /**
      * Fire a request whose success kills the link (power off, reboot).
-     * A dropped link is the expected outcome; a camera refusal (HTTP
-     * error, or an error document with HTTP 200) is not, and propagates.
+     * A dropped link, a reply cut off halfway or silence is the expected
+     * outcome; a camera refusal (HTTP error, or an error document with
+     * HTTP 200) is not, and propagates.
      */
     suspend fun fireAndForget(cgi: String, vararg params: Pair<String, String>) {
         try {
-            OpcParse.checkOk(cgi, open(cgi, params.toList()).use { it.bodyString() })
+            val r = farewellClient.newCall(request(url(cgi, params.toList())).build()).await()
+            if (!r.isSuccessful) throw statusError(cgi, r)
+            OpcParse.checkOk(cgi, r.use { it.bodyString() })
         } catch (e: IOException) {
-            if (!e.isLinkFailure()) throw e
+            if (!e.isLinkFailure() && e !is MalformedReplyException) throw e
             Diag.warn("$cgi: link dropped (expected)", e)
         }
     }
@@ -187,6 +193,7 @@ class OpcHttp(
     }
 
     companion object {
+        private const val FAREWELL_TIMEOUT_S = 5L
         const val MAX_PARALLEL = 4
         private const val BUSY_RETRIES = 4
         const val TEXT_PLAIN = "text/plain;charset=utf-8"

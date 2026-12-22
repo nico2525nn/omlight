@@ -3,6 +3,7 @@ package com.omlight.transfer
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.Cursor
 import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -19,10 +20,12 @@ import org.json.JSONObject
  * insert, and the queue drops rows at the head and appends at the tail,
  * so a step costs the same however long the lists are. History is bounded
  * to the newest [MAX_HISTORY] rows and [KEEP_DAYS] days (pruned on open).
- * The saved keys are mirrored in memory for [isDone].
+ * The history is held in memory and only persisted here.
  *
- * A failed write (storage full) is reported and the session goes on from
- * memory; the next queue write starts over from a clean table.
+ * A failed write (storage full, database damaged) is reported and the
+ * session goes on from memory; history rows that didn't make it are
+ * written along with the next change, the queue starts over from a clean
+ * table.
  *
  * v1.0.x kept both lists as JSON in SharedPreferences; they are imported
  * once and removed.
@@ -39,7 +42,14 @@ class SqliteTransferJournal(
 
     @VisibleForTesting
     internal val db: SQLiteDatabase = Helper(ctx, dbName).writableDatabase
-    private val doneKeys = HashSet<String>()
+
+    private class Saved(val item: DlItem, val at: Long)
+
+    /** Saved files by camera path (a newer file at the same path replaces the old), oldest first. */
+    private val saved = LinkedHashMap<String, Saved>()
+
+    /** Entries of [saved] whose row couldn't be written yet. */
+    private val unwritten = LinkedHashMap<String, Saved>()
 
     /** What the queue table holds; null = unknown (a write failed). */
     private var savedQueue: List<DlItem>? = null
@@ -48,43 +58,48 @@ class SqliteTransferJournal(
     init {
         importLegacy()
         write("prune history") { prune() }
-        db.rawQuery("SELECT path, size FROM history", null).use { c ->
-            while (c.moveToNext()) doneKeys += key(c.getString(0), c.getLong(1))
+        db.rawQuery("SELECT path, size, taken, saved_at FROM history ORDER BY saved_at", null).use { c ->
+            while (c.moveToNext()) saved[c.getString(0)] = Saved(item(c), c.getLong(3))
         }
     }
 
     @Synchronized
-    override fun isDone(item: DlItem): Boolean = item.sizeBytes > 0 && item.key in doneKeys
+    override fun isDone(item: DlItem): Boolean = item.sizeBytes > 0 && saved[item.path]?.item?.sizeBytes == item.sizeBytes
 
     @Synchronized
     override fun markDone(item: DlItem) {
-        // Memory first: the file is on the phone whether or not the row fits.
-        // One entry per camera path: a newer file at the same path replaces it.
-        doneKeys.removeAll { it.substringBeforeLast('|') == item.path }
-        doneKeys += item.key
-        write("mark ${item.name} saved") { insertHistory(item, System.currentTimeMillis()) }
+        val entry = Saved(item, System.currentTimeMillis())
+        saved.remove(item.path) // keep the order: newest last
+        saved[item.path] = entry
+        unwritten[item.path] = entry
+        writeHistory()
     }
 
     @Synchronized
-    override fun history(): List<DlItem> = rows("SELECT path, size, taken FROM history ORDER BY saved_at")
+    override fun history(): List<DlItem> = saved.values.map { it.item }
 
     @Synchronized
     override fun forget(items: Collection<DlItem>) {
-        if (items.isEmpty()) return
-        items.forEach { doneKeys -= it.key }
-        write("forget saved files") {
-            for (i in items) db.delete(T_HISTORY, "path = ? AND size = ?", arrayOf(i.path, i.sizeBytes.toString()))
+        val gone = items.filter(::isDone)
+        if (gone.isEmpty()) return
+        for (i in gone) {
+            saved -= i.path
+            unwritten -= i.path
         }
+        write("forget saved files") { for (i in gone) db.delete(T_HISTORY, "path = ?", arrayOf(i.path)) }
     }
 
     @Synchronized
     override fun clearHistory() {
-        doneKeys.clear()
+        saved.clear()
+        unwritten.clear()
         write("clear history") { db.delete(T_HISTORY, null, null) }
     }
 
     @Synchronized
     override fun saveQueue(items: List<DlItem>) {
+        // Before the queue forgets a file, its history row must be there.
+        writeHistory()
         val old = savedQueue
         if (items == old) return
         savedQueue = null
@@ -105,20 +120,28 @@ class SqliteTransferJournal(
     }
 
     @Synchronized
-    override fun loadQueue(): List<DlItem> = rows("SELECT path, size, taken FROM queue ORDER BY pos")
+    override fun loadQueue(): List<DlItem> = tolerate("transfer journal: read queue") { readQueue() } ?: savedQueue.orEmpty()
 
     // -- internals ----------------------------------------------------------------
 
-    private fun rows(sql: String): List<DlItem> = db.rawQuery(sql, null).use { c ->
-        buildList { while (c.moveToNext()) add(DlItem(c.getString(0), c.getLong(1), c.getLong(2))) }
+    private fun writeHistory() {
+        if (unwritten.isEmpty()) return
+        val ok = write("record ${unwritten.size} saved file(s)") { unwritten.values.forEach(::insertHistory) }
+        if (ok) unwritten.clear()
     }
+
+    private fun readQueue(): List<DlItem> = db.rawQuery("SELECT path, size, taken FROM queue ORDER BY pos", null).use { c ->
+        buildList { while (c.moveToNext()) add(item(c)) }
+    }
+
+    private fun item(c: Cursor) = DlItem(c.getString(0), c.getLong(1), c.getLong(2))
 
     private fun append(items: List<DlItem>, from: Long) = items.forEachIndexed { i, item ->
         db.insertOrThrow(T_QUEUE, null, row(item).apply { put("pos", from + i) })
     }
 
-    private fun insertHistory(item: DlItem, savedAt: Long) {
-        db.insertWithOnConflict(T_HISTORY, null, row(item).apply { put("saved_at", savedAt) }, SQLiteDatabase.CONFLICT_REPLACE)
+    private fun insertHistory(s: Saved) {
+        db.insertWithOnConflict(T_HISTORY, null, row(s.item).apply { put("saved_at", s.at) }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     private fun prune() {
@@ -136,21 +159,26 @@ class SqliteTransferJournal(
         val historyPrefs = ctx.getSharedPreferences(legacyHistoryPrefs, Context.MODE_PRIVATE)
         val sources = listOf(historyPrefs to LEGACY_DONE, queuePrefs to LEGACY_DONE, queuePrefs to LEGACY_QUEUE)
         if (sources.none { (p, k) -> p.contains(k) }) return
-        val ok = write("import v1.0.x history and queue") {
+        // Imported before, only the removal failed: importing again would
+        // bring back work the user has discarded since.
+        val ok = isImported() || write("import v1.0.x history and queue") {
             for ((p, k) in listOf(historyPrefs to LEGACY_DONE, queuePrefs to LEGACY_DONE)) {
                 for ((item, savedAt) in legacyList(p, k) { fromJson(it) to it.optLong("saved", System.currentTimeMillis()) }) {
-                    insertHistory(item, savedAt)
+                    insertHistory(Saved(item, savedAt))
                 }
             }
             // The table may already hold work if an earlier import failed.
-            val queue = (legacyList(queuePrefs, LEGACY_QUEUE) { fromJson(it) } + loadQueue()).distinctBy { it.key }
+            val queue = (legacyList(queuePrefs, LEGACY_QUEUE) { fromJson(it) } + readQueue()).distinctBy { it.key }
             db.delete(T_QUEUE, null, null)
             append(queue, 0)
+            db.execSQL("INSERT INTO imported (source) VALUES ('v1.0')")
         }
         if (!ok) return
         historyPrefs.edit(commit = true) { remove(LEGACY_DONE) }
         queuePrefs.edit(commit = true) { remove(LEGACY_DONE).remove(LEGACY_QUEUE) }
     }
+
+    private fun isImported(): Boolean = db.rawQuery("SELECT 1 FROM imported", null).use { it.moveToFirst() }
 
     /** One transaction, all or nothing. False (reported) when the database refused it. */
     private inline fun write(what: String, crossinline block: () -> Unit): Boolean = try {
@@ -158,6 +186,11 @@ class SqliteTransferJournal(
         true
     } catch (e: SQLException) {
         Diag.warn("transfer journal: $what failed", e)
+        false
+    } catch (e: IllegalStateException) {
+        // Android closes and deletes a damaged database under us; the next
+        // start creates a new one.
+        Diag.warn("transfer journal: $what failed, database gone", e)
         false
     }
 
@@ -190,8 +223,6 @@ class SqliteTransferJournal(
         put("taken", i.takenAt)
     }
 
-    private fun key(path: String, size: Long) = "$path|$size"
-
     /** Close the database (tests; the app keeps it open for the process). */
     fun close() = db.close()
 
@@ -199,6 +230,7 @@ class SqliteTransferJournal(
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE history (path TEXT PRIMARY KEY, size INTEGER NOT NULL, taken INTEGER NOT NULL, saved_at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX history_saved_at ON history (saved_at)")
+            db.execSQL("CREATE TABLE imported (source TEXT PRIMARY KEY)")
             db.execSQL("CREATE TABLE queue (pos INTEGER PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, taken INTEGER NOT NULL)")
         }
 
@@ -206,12 +238,20 @@ class SqliteTransferJournal(
     }
 
     companion object {
-        /** The app's journal; in memory for this run when the database can't be opened. */
-        fun open(ctx: Context): TransferJournal = try {
-            SqliteTransferJournal(ctx)
-        } catch (e: SQLException) {
-            Diag.warn("transfer journal: can't open the database, not persisting", e)
-            MemoryTransferJournal()
+        /** The app's journal; in memory for this run when no database can be opened. */
+        fun open(ctx: Context, dbName: String = DB_NAME): TransferJournal {
+            // Twice: Android deletes a damaged database when it meets one, and
+            // the second try starts with a new one.
+            repeat(2) {
+                try {
+                    return SqliteTransferJournal(ctx, dbName)
+                } catch (e: SQLException) {
+                    Diag.warn("transfer journal: can't open the database", e)
+                } catch (e: IllegalStateException) {
+                    Diag.warn("transfer journal: database damaged", e)
+                }
+            }
+            return MemoryTransferJournal()
         }
 
         const val DB_NAME = "transfer.db"

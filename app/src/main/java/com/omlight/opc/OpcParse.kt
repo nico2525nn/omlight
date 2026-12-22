@@ -164,7 +164,12 @@ object OpcParse {
      */
     fun camInfo(body: String): CameraInfo {
         if (!CAMINFO.containsMatchIn(body)) throw MalformedReplyException("caminfo: ${body.take(60)}")
-        val m = flatOrLoose("get_caminfo", body)
+        val m = try {
+            flatOrLoose("get_caminfo", body)
+        } catch (e: MalformedReplyException) {
+            Diag.warn("get_caminfo: unreadable inside", e)
+            emptyMap()
+        }
         return CameraInfo(model = m["model"].orEmpty(), raw = m)
     }
 

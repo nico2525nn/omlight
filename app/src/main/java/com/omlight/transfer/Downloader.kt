@@ -1,5 +1,7 @@
 package com.omlight.transfer
 
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
 import android.system.ErrnoException
 import android.system.OsConstants
 import com.omlight.media.FileSniff
@@ -23,8 +25,11 @@ class LocalSaveException(name: String, cause: Throwable, val storageFull: Boolea
     Exception("$name: save failed", cause) {
 
     private companion object {
-        fun isNoSpace(e: Throwable): Boolean =
-            generateSequence(e) { it.cause }.any { (it as? ErrnoException)?.errno == OsConstants.ENOSPC }
+        fun isNoSpace(e: Throwable): Boolean = generateSequence(e) { it.cause }.any {
+            (it as? ErrnoException)?.errno == OsConstants.ENOSPC || it is SQLiteFullException ||
+                // From MediaStore (another process) only the message arrives.
+                it.message.orEmpty().let { m -> "ENOSPC" in m || "No space left" in m }
+        }
     }
 }
 
@@ -146,6 +151,8 @@ class Downloader(private val cacheDir: File, private val media: MediaLibrary) {
     private inline fun <T> local(item: DlItem, block: () -> T): T = try {
         block()
     } catch (e: IOException) {
+        throw LocalSaveException(item.name, e)
+    } catch (e: SQLiteException) {
         throw LocalSaveException(item.name, e)
     }
 

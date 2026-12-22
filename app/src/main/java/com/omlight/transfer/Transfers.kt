@@ -59,9 +59,7 @@ object Transfers {
     fun park() = engine.park()
 
     /** Before a user disconnect / power-off: park instead of reconnecting. */
-    fun parkIfPending() {
-        engine.parkIfPending()
-    }
+    fun parkIfPending() = engine.park()
 
     /** Work the worker should keep draining (vs. stop the service). */
     val hasRunnableWork: Boolean get() = engine.hasRunnableWork
